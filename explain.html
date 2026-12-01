@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>speedcheck</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #121418;
+    --surface: #1b1e24;
+    --raise: #262a32;
+    --line: #3a3f49;
+    --text: #e8e6e1;
+    --muted: #9b968c;
+    --gap: 8px;
+    --radius: 6px;
+  }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    box-sizing: border-box;
+    padding: var(--gap);
+    font: 14px/1.45 system-ui, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+  }
+  main {
+    max-width: 42rem;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap);
+  }
+  article, details {
+    margin: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: var(--gap) 10px;
+  }
+  h1 { font-size: 16px; margin: 0 0 var(--gap); font-weight: 650; line-height: 28px; }
+  h2 { font-size: 13px; margin: 0 0 4px; font-weight: 650; color: var(--text); }
+  p { margin: 0 0 8px; }
+  p:last-child { margin-bottom: 0; }
+  a { color: var(--text); }
+  code {
+    font: 12px/1.4 ui-monospace, monospace;
+    background: var(--raise);
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+  summary { cursor: pointer; font-weight: 650; }
+  details p { margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <article>
+    <h1>speedcheck</h1>
+    <h2>Purpose</h2>
+    <p>Find the slow/fast sections of a ride. Load a second GPX, or more, when you want to compare passes of the same trail.</p>
+  </article>
+
+  <article>
+    <h2>Usage</h2>
+    <p>Load one or more GPX files. Every track point needs a time. Elevation is optional. The GPX root needs an XML namespace. On the map, draw a start line and an end line across the tracks. The plot starts then, and it contains only the part of a track between a start crossing and the next end crossing. A track that laps the route is cut at every later pair: Lap 1, Lap 2, and so on. A track that misses either line is left out. Draw either line again to replace the plot.</p>
+    <p>Set the window, the grade, and the speed. The window is a length along the ride, in metres, and it starts at 50. Speed is that length divided by the time across it. Below marks where that speed is under the limit. Above marks where it is over the limit. Grade is the drop over the same length, and only when both ends have elevation. The window straightens the grade: the drop is one straight line from the start of the window to the end, so the small kinks in the elevation do not count.</p>
+    <p>Amber marks a slow/fast section on every loaded track. With elevation it also has to be steeper than the grade. A single point is not marked. Download Sections (gpx) opens a list of the laps that have slow/fast sections. Pick one and that lap is written.</p>
+  </article>
+</main>
+</body>
+</html>

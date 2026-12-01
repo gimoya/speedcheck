@@ -1,0 +1,1277 @@
+const R_EARTH = 6371000;
+const GPX_NS = "http://www.topografix.com/GPX/1/1";
+const MAP_MAX_Z = 22;
+const MAP_TILE_Z = 17;
+const SLOW = "#e6a23c";
+const START_LINE = "#3dd68c";
+const END_LINE = "#5dade2";
+const COLORS = ["#c2410c", "#1d4ed8", "#047857", "#7c3aed", "#b45309", "#0f766e", "#be123c", "#1e3a8a", "#3f6212", "#9d174d", "#0369a1", "#854d0e"];
+
+let rides = [];
+let mapView = null;
+let plotView = null;
+const slowExports = new Map();
+let drawMode = null;
+let mapApi = null;
+const gates = { start: null, end: null };
+
+document.getElementById("pick").addEventListener("click", () => {
+  document.getElementById("files").click();
+});
+
+document.getElementById("files").addEventListener("change", async (ev) => {
+  const errors = [];
+  const next = [];
+  const files = [...ev.target.files];
+  await Promise.all(files.map(async (file) => {
+    try {
+      const text = await file.text();
+      next.push(parseGpx(text, file.name));
+    } catch (err) {
+      errors.push(String(err.message || err));
+    }
+  }));
+  next.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  for (const ride of next) ride.on = true;
+  rides = next;
+  document.getElementById("errors").textContent = errors.join(" ");
+  draw();
+});
+
+for (const el of document.querySelectorAll("#window, #grade, #speed")) {
+  el.addEventListener("input", draw);
+}
+document.getElementById("speed-side").addEventListener("change", draw);
+for (const el of document.querySelectorAll('input[name="cutside"]')) {
+  el.addEventListener("change", draw);
+}
+
+function parseGpx(text, name) {
+  const doc = new DOMParser().parseFromString(text, "text/xml");
+  if (doc.querySelector("parsererror")) throw new Error(name + ": not XML");
+  const root = doc.documentElement;
+  if (!root || root.localName !== "gpx") throw new Error(name + ": root is not gpx");
+  const ns = root.namespaceURI;
+  if (!ns) throw new Error(name + ": GPX root has no namespace");
+  const segs = [];
+  for (const trk of root.getElementsByTagNameNS(ns, "trk")) {
+    for (const seg of trk.getElementsByTagNameNS(ns, "trkseg")) {
+      const pts = [];
+      for (const el of seg.getElementsByTagNameNS(ns, "trkpt")) {
+        const lat = Number(el.getAttribute("lat"));
+        const lon = Number(el.getAttribute("lon"));
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) throw new Error(name + ": track point without lat/lon");
+        const timeEl = el.getElementsByTagNameNS(ns, "time")[0];
+        if (!timeEl || !timeEl.textContent.trim()) throw new Error(name + ": track point without time");
+        const t = Date.parse(timeEl.textContent.trim());
+        if (!Number.isFinite(t)) throw new Error(name + ": unreadable time");
+        const eleEl = el.getElementsByTagNameNS(ns, "ele")[0];
+        let ele = null;
+        if (eleEl && eleEl.textContent.trim() !== "") {
+          const n = Number(eleEl.textContent);
+          if (Number.isFinite(n)) ele = n;
+        }
+        if (pts.length && !(t > pts[pts.length - 1].t)) throw new Error(name + ": track times do not increase");
+        pts.push({ lat, lon, ele, t });
+      }
+      if (pts.length >= 2) segs.push(pts);
+    }
+  }
+  if (!segs.length) throw new Error(name + ": no track points");
+  return { name, segs };
+}
+
+function hav(lat1, lon1, lat2, lon2) {
+  const p1 = lat1 * Math.PI / 180;
+  const p2 = lat2 * Math.PI / 180;
+  const dphi = (lat2 - lat1) * Math.PI / 180;
+  const dl = (lon2 - lon1) * Math.PI / 180;
+  const h = Math.sin(dphi / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * R_EARTH * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function chain(pts, dist0, horiz0) {
+  const segs = [];
+  let dist = dist0;
+  let horizAt = horiz0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const horiz = hav(a.lat, a.lon, b.lat, b.lon);
+    if (!(horiz > 0)) {
+      segs.push({ split: true });
+      continue;
+    }
+    const hasZ = a.ele != null && b.ele != null;
+    const len = hasZ ? Math.hypot(horiz, b.ele - a.ele) : horiz;
+    segs.push({
+      split: false,
+      lat0: a.lat, lon0: a.lon, lat1: b.lat, lon1: b.lon,
+      ele0: a.ele, ele1: b.ele, t0: a.t, t1: b.t,
+      dist0: dist, dist1: dist + len,
+      horiz0: horizAt, horiz1: horizAt + horiz
+    });
+    dist += len;
+    horizAt += horiz;
+  }
+  return { segs, dist, horizAt };
+}
+
+function atDist(segs, dist) {
+  for (const seg of segs) {
+    if (seg.split || dist < seg.dist0 || dist > seg.dist1) continue;
+    const span = seg.dist1 - seg.dist0;
+    const t = span > 0 ? (dist - seg.dist0) / span : 0;
+    let ele = null;
+    if (seg.ele0 != null && seg.ele1 != null) ele = seg.ele0 + t * (seg.ele1 - seg.ele0);
+    else if (t === 0) ele = seg.ele0;
+    else if (t === 1) ele = seg.ele1;
+    const hspan = seg.horiz1 - seg.horiz0;
+    return {
+      lat: seg.lat0 + t * (seg.lat1 - seg.lat0),
+      lon: seg.lon0 + t * (seg.lon1 - seg.lon0),
+      ele,
+      t: seg.t0 + t * (seg.t1 - seg.t0),
+      horiz: seg.horiz0 + t * hspan
+    };
+  }
+  return null;
+}
+
+function rideSeries(ride, width, gradePct, speedKmh, above) {
+  const pts = [];
+  const axis = [];
+  const mapRuns = [];
+  const gradeMin = gradePct / 100;
+  let dist = 0;
+  let horiz = 0;
+  for (const segPts of ride.segs) {
+    if (pts.length) pts.push(null);
+    const built = chain(segPts, dist, horiz);
+    const real = built.segs.filter((seg) => !seg.split);
+    if (real.length) {
+      dist = built.dist;
+      horiz = built.horizAt;
+      axis.push(...real);
+    }
+    let current = [];
+    const flush = () => {
+      if (current.length >= 2) {
+        mapRuns.push(current.map((p) => ({
+          lat: p.lat, lon: p.lon, dist: p.dist, ele: p.ele, time: p.time
+        })));
+        for (const p of current) p.slow = true;
+      }
+      current = [];
+    };
+    const origin = real.length ? real[0].dist0 : dist;
+    for (const seg of built.segs) {
+      if (seg.split) {
+        flush();
+        pts.push(null);
+        continue;
+      }
+      const startDist = seg.dist1 - width;
+      if (!(width > 0) || startDist < origin) {
+        flush();
+        continue;
+      }
+      const start = atDist(real, startDist);
+      if (!start) {
+        flush();
+        continue;
+      }
+      const dt = (seg.t1 - start.t) / 1000;
+      if (!(dt > 0)) {
+        flush();
+        continue;
+      }
+      const speed = (seg.dist1 - startDist) / dt * 3.6;
+      const runHoriz = seg.horiz1 - start.horiz;
+      const hasZ = start.ele != null && seg.ele1 != null;
+      let keep = above ? speed > speedKmh : speed < speedKmh;
+      if (hasZ) keep = runHoriz > 0 && keep && (start.ele - seg.ele1) / runHoriz > gradeMin;
+      const sample = {
+        y: speed,
+        lat: seg.lat1,
+        lon: seg.lon1,
+        dist: seg.dist1,
+        ele: seg.ele1,
+        time: new Date(seg.t1).toISOString(),
+        slow: false
+      };
+      pts.push(sample);
+      if (keep) current.push(sample);
+      else flush();
+    }
+    flush();
+  }
+  return { pts, axis, mapRuns };
+}
+
+function limits() {
+  return {
+    width: Number(document.getElementById("window").value),
+    grade: Number(document.getElementById("grade").value),
+    speed: Number(document.getElementById("speed").value),
+    above: document.getElementById("speed-side").value === "above"
+  };
+}
+
+function referenceOf(shown) {
+  let best = shown[0];
+  let bestLen = -1;
+  for (const ride of shown) {
+    const len = ride.axis.length ? ride.axis[ride.axis.length - 1].dist1 : 0;
+    if (len > bestLen) {
+      best = ride;
+      bestLen = len;
+    }
+  }
+  return best;
+}
+
+function segmentHit(ax, ay, bx, by, cx, cy, dx, dy) {
+  const rx = bx - ax;
+  const ry = by - ay;
+  const sx = dx - cx;
+  const sy = dy - cy;
+  const den = rx * sy - ry * sx;
+  if (den === 0) return null;
+  const t = ((cx - ax) * sy - (cy - ay) * sx) / den;
+  const u = ((cx - ax) * ry - (cy - ay) * rx) / den;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return t;
+}
+
+function crossings(axis, line) {
+  const lat0 = (line.a.lat + line.b.lat) / 2;
+  const cos0 = Math.cos(lat0 * Math.PI / 180);
+  const xy = (lat, lon) => [
+    lon * Math.PI / 180 * R_EARTH * cos0,
+    lat * Math.PI / 180 * R_EARTH
+  ];
+  const c = xy(line.a.lat, line.a.lon);
+  const d = xy(line.b.lat, line.b.lon);
+  const hits = [];
+  for (const seg of axis) {
+    const a = xy(seg.lat0, seg.lon0);
+    const b = xy(seg.lat1, seg.lon1);
+    const t = segmentHit(a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]);
+    if (t == null) continue;
+    hits.push(seg.dist0 + t * (seg.dist1 - seg.dist0));
+  }
+  hits.sort((a, b) => a - b);
+  return hits;
+}
+
+function sectionsOf(axis) {
+  if (!gates.start || !gates.end || !axis.length) return [];
+  const marks = [
+    ...crossings(axis, gates.start).map((dist) => ({ dist, kind: "start" })),
+    ...crossings(axis, gates.end).map((dist) => ({ dist, kind: "end" }))
+  ];
+  marks.sort((a, b) => a.dist - b.dist || (a.kind === "start" ? -1 : 1));
+  const laps = [];
+  let start = null;
+  for (const mark of marks) {
+    if (mark.kind === "start") {
+      if (start == null) start = mark.dist;
+    } else if (start != null && mark.dist > start) {
+      laps.push({ start, end: mark.dist });
+      start = null;
+    }
+  }
+  return laps;
+}
+
+function clipPts(pts, from, to) {
+  const out = [];
+  for (const p of pts) {
+    if (!p) {
+      if (out.length && out[out.length - 1] !== null) out.push(null);
+      continue;
+    }
+    if (p.dist > from && p.dist <= to) out.push(p);
+  }
+  while (out.length && out[out.length - 1] === null) out.pop();
+  while (out.length && out[0] === null) out.shift();
+  return out;
+}
+
+function clipRuns(runs, from, to) {
+  const out = [];
+  for (const run of runs) {
+    const kept = run.filter((p) => p.dist > from && p.dist <= to);
+    if (kept.length >= 2) out.push(kept);
+  }
+  return out;
+}
+
+function syncLineButtons() {
+  const start = document.getElementById("draw-start");
+  const end = document.getElementById("draw-end");
+  start.classList.toggle("armed", drawMode === "start");
+  end.classList.toggle("armed", drawMode === "end");
+  start.textContent = drawMode === "start" ? "Drawing start line" : (gates.start ? "Redraw start line" : "Draw start line");
+  end.textContent = drawMode === "end" ? "Drawing end line" : (gates.end ? "Redraw end line" : "Draw end line");
+  const map = document.querySelector("#map .map-inset");
+  if (map) map.style.cursor = drawMode ? "crosshair" : "";
+}
+
+function fromStart(pts, start) {
+  return pts.map((p) => {
+    if (!p || !Number.isFinite(p.dist)) return null;
+    return { x: p.dist - start, y: p.y, slow: p.slow };
+  });
+}
+
+function finitePts(pts) {
+  return pts.filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+}
+
+function niceStep(span, count) {
+  if (!(span > 0)) return 1;
+  const raw = span / count;
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const n = raw / pow;
+  const f = n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10;
+  return f * pow;
+}
+
+function formatNumber(v, step) {
+  const a = Math.abs(step);
+  const d = a >= 1 ? 0 : a >= 0.1 ? 1 : 2;
+  return v.toFixed(d);
+}
+
+function formatDistance(m) {
+  const a = Math.abs(m);
+  if (a >= 1000) return formatNumber(m / 1000, a >= 10000 ? 1 : 0.1) + " km";
+  if (a >= 100) return formatNumber(m, 1) + " m";
+  return formatNumber(m, 0.1) + " m";
+}
+
+function formatSpeed(kmh) {
+  const a = Math.abs(kmh);
+  if (a >= 10) return formatNumber(kmh, 1);
+  return formatNumber(kmh, 0.1);
+}
+
+function wheelStep(ev) {
+  let dy = ev.deltaY;
+  if (ev.deltaMode === 1) dy *= 16;
+  else if (ev.deltaMode === 2) dy *= 100;
+  if (!dy) return 0;
+  return Math.max(-0.35, Math.min(0.35, dy * 0.0015));
+}
+
+function drawPanel(series, mapTracks, axis, origin) {
+  const W = 920;
+  const H = 280;
+  const pad = { l: 64, r: 16, t: 16, b: 36 };
+  const plotW = W - pad.l - pad.r;
+  const plotH = H - pad.t - pad.b;
+  let xMax = -Infinity;
+  let yMin = Infinity;
+  let yMax = -Infinity;
+  for (const s of series) {
+    for (const p of finitePts(s.pts)) {
+      if (p.x > xMax) xMax = p.x;
+      if (p.y < yMin) yMin = p.y;
+      if (p.y > yMax) yMax = p.y;
+    }
+  }
+  const panel = document.createElement("section");
+  panel.className = "panel";
+  const h2 = document.createElement("h2");
+  h2.textContent = "Speed (km/h)";
+  panel.appendChild(h2);
+  const readout = document.createElement("div");
+  readout.className = "readout";
+  panel.appendChild(readout);
+  if (!Number.isFinite(yMin)) {
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = "No speed samples. The window is longer than the track, or the track has no moving points.";
+    panel.appendChild(p);
+    createMap(mapTracks, axis);
+    return panel;
+  }
+  if (yMin === yMax) {
+    yMin -= 1;
+    yMax += 1;
+  }
+  const yPad = (yMax - yMin) * 0.06;
+  yMin -= yPad;
+  yMax += yPad;
+  const xMin = 0;
+  if (!(xMax > xMin)) xMax = 1;
+  const xSpan = xMax - xMin;
+  const xScale = (x) => pad.l + (x - xMin) / xSpan * plotW;
+  const yScale = (y) => pad.t + (yMax - y) / (yMax - yMin) * plotH;
+  const xAt = (px) => xMin + ((px - pad.l) / plotW) * xSpan;
+  const plotKey = [series.map((s) => s.name).join("\n"), xMin, xMax, yMin, yMax].join("\n");
+  if (!plotView || plotView.key !== plotKey) plotView = null;
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", plotView ? `${plotView.x} ${plotView.y} ${plotView.w} ${plotView.h}` : `0 0 ${W} ${H}`);
+  svg.setAttribute("class", "plot");
+  svg.setAttribute("role", "img");
+
+  const xDiv = xSpan >= 1000 ? 1000 : 1;
+  const xUnit = xDiv === 1000 ? "km" : "m";
+  const xStep = niceStep(xSpan / xDiv, 6) * xDiv;
+  const yStep = niceStep(yMax - yMin, 5);
+  const xTicks = [];
+  for (let x = Math.ceil(xMin / xStep) * xStep; x <= xMax + xStep * 0.01; x += xStep) xTicks.push(x);
+  if (!xTicks.length || xTicks[0] - xMin > xStep * 0.25) xTicks.unshift(xMin);
+  if (xMax - xTicks[xTicks.length - 1] > xStep * 0.25) xTicks.push(xMax);
+  const grid = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  for (const x of xTicks) {
+    const px = xScale(x);
+    grid.appendChild(line(px, pad.t, px, pad.t + plotH, "#2e333c"));
+    grid.appendChild(text(px, H - 14, formatNumber(x / xDiv, xStep / xDiv) + " " + xUnit, "middle", "#b7b2a8"));
+  }
+  for (let y = Math.ceil(yMin / yStep) * yStep; y <= yMax; y += yStep) {
+    const py = yScale(y);
+    if (py < pad.t - 1 || py > pad.t + plotH + 1) continue;
+    grid.appendChild(line(pad.l, py, pad.l + plotW, py, "#2e333c"));
+    grid.appendChild(text(pad.l - 8, py + 4, formatNumber(y, yStep), "end", "#b7b2a8"));
+  }
+  svg.appendChild(grid);
+  svg.appendChild(line(pad.l, pad.t, pad.l, pad.t + plotH, "#c8c3b8"));
+  svg.appendChild(line(pad.l, pad.t + plotH, pad.l + plotW, pad.t + plotH, "#c8c3b8"));
+  svg.appendChild(text(pad.l + plotW / 2, H - 6, "Distance from the start line", "middle", "#b7b2a8"));
+
+  for (const s of series) {
+    addStroke(svg, pathData(s.pts, (p) => (
+      Number.isFinite(p.x) && Number.isFinite(p.y) ? [xScale(p.x), yScale(p.y)] : null
+    )), { stroke: s.color, "stroke-width": "1.6" });
+    addStroke(svg, pathData(s.pts, (p) => (
+      p && p.slow && Number.isFinite(p.x) && Number.isFinite(p.y) ? [xScale(p.x), yScale(p.y)] : null
+    )), { stroke: SLOW, "stroke-width": "3.2" });
+  }
+
+  const hover = line(0, pad.t, 0, pad.t + plotH, "#f3f0e8");
+  hover.setAttribute("visibility", "hidden");
+  svg.appendChild(hover);
+  const map = createMap(mapTracks, axis);
+  const fullView = () => {
+    plotView = null;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  };
+  const fitPlotDistance = () => {
+    if (!mapApi || !axis.length) return;
+    const v = plotView || { x: 0, w: W };
+    const left = Math.max(pad.l, v.x);
+    const right = Math.min(pad.l + plotW, v.x + v.w);
+    if (!(right > left)) return;
+    const toDist = (px) => xMin + (px - pad.l) / plotW * xSpan;
+    mapApi.fitSpan(origin + toDist(left), origin + toDist(right));
+  };
+  const zoomMapAt = (clientX) => {
+    if (!mapApi || !axis.length) return;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = 0;
+    const px = pt.matrixTransform(ctm.inverse()).x;
+    if (px < pad.l || px > pad.l + plotW) return;
+    const x = Math.max(0, Math.min(xSpan, xAt(px)));
+    const v = plotView || { w: W };
+    if (v.w < W - 1) {
+      fitPlotDistance();
+      return;
+    }
+    const half = Math.min(150, xSpan / 2);
+    const a = origin + Math.max(0, x - half);
+    const b = origin + Math.min(xSpan, x + half);
+    if (b > a) mapApi.fitSpan(a, b);
+  };
+  const setPlotView = (v) => {
+    const aspect = W / H;
+    let w = Math.min(W, Math.max(W / 500, v.w));
+    let h = w / aspect;
+    if (w >= W - 0.5) {
+      fullView();
+      return;
+    }
+    let x = Math.max(0, Math.min(v.x, W - w));
+    let y = Math.max(0, Math.min(v.y, H - h));
+    plotView = { key: plotKey, x, y, w, h };
+    svg.setAttribute("viewBox", `${x} ${y} ${w} ${h}`);
+  };
+  let drag = null;
+  svg.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return;
+    const pt = svg.createSVGPoint();
+    pt.x = ev.clientX;
+    pt.y = ev.clientY;
+    const p = pt.matrixTransform(ctm.inverse());
+    const v = plotView || { x: 0, y: 0, w: W, h: H };
+    const step = wheelStep(ev);
+    if (!step) return;
+    const nw = v.w * Math.exp(step);
+    const kx = (p.x - v.x) / v.w;
+    const ky = (p.y - v.y) / v.h;
+    setPlotView({ x: p.x - kx * nw, y: p.y - ky * (nw * H / W), w: nw });
+  }, { passive: false });
+  svg.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    svg.setPointerCapture(ev.pointerId);
+    const v = plotView || { x: 0, y: 0, w: W, h: H };
+    drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, vx: v.x, vy: v.y, vw: v.w, vh: v.h, moved: false };
+    svg.classList.add("dragging");
+  });
+  svg.addEventListener("pointermove", (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const mdx = ev.clientX - drag.x;
+    const mdy = ev.clientY - drag.y;
+    if (mdx * mdx + mdy * mdy < 16) return;
+    drag.moved = true;
+    const rect = svg.getBoundingClientRect();
+    const dx = mdx * (drag.vw / rect.width);
+    const dy = mdy * (drag.vh / rect.height);
+    setPlotView({ x: drag.vx - dx, y: drag.vy - dy, w: drag.vw });
+  });
+  let dragged = false;
+  const endDrag = (ev) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    dragged = drag.moved;
+    drag = null;
+    svg.classList.remove("dragging");
+  };
+  svg.addEventListener("pointerup", endDrag);
+  svg.addEventListener("pointercancel", endDrag);
+  svg.addEventListener("click", (ev) => {
+    if (dragged || ev.detail !== 1) return;
+    zoomMapAt(ev.clientX);
+  });
+  svg.addEventListener("dblclick", (ev) => {
+    ev.preventDefault();
+    fullView();
+    fitPlotDistance();
+  });
+  svg.addEventListener("mousemove", (ev) => {
+    if (drag) return;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return;
+    const cursor = svg.createSVGPoint();
+    cursor.x = ev.clientX;
+    cursor.y = ev.clientY;
+    const px = cursor.matrixTransform(ctm.inverse()).x;
+    if (px < pad.l || px > pad.l + plotW) {
+      hover.setAttribute("visibility", "hidden");
+      readout.textContent = "";
+      map.setCursor(null);
+      return;
+    }
+    const x = xAt(px);
+    hover.setAttribute("x1", String(px));
+    hover.setAttribute("x2", String(px));
+    hover.setAttribute("visibility", "visible");
+    map.setCursor(origin + x);
+    const bits = [formatDistance(x)];
+    for (const s of series) {
+      let best = null;
+      let bestDx = Infinity;
+      for (const p of s.pts) {
+        if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+        const dx = Math.abs(p.x - x);
+        if (dx < bestDx) {
+          bestDx = dx;
+          best = p;
+        }
+      }
+      if (!best) continue;
+      bits.push(s.name + " " + formatSpeed(best.y) + " km/h");
+    }
+    readout.textContent = bits.join("  ");
+  });
+  svg.addEventListener("mouseleave", () => {
+    hover.setAttribute("visibility", "hidden");
+    readout.textContent = "";
+    map.setCursor(null);
+  });
+  panel.appendChild(svg);
+  return panel;
+}
+
+function mercX(lon) {
+  return (lon + 180) / 360;
+}
+
+function mercY(lat) {
+  const s = Math.sin(lat * Math.PI / 180);
+  return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI);
+}
+
+function trackBounds(tracks) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const track of tracks) {
+    for (const seg of track.segs) {
+      for (const p of seg) {
+        const x = mercX(p.lon);
+        const y = mercY(p.lat);
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+function fitMapView(tracks, width, height) {
+  const TILE = 256;
+  const pad = 24;
+  const b = trackBounds(tracks);
+  if (!Number.isFinite(b.minX)) return { z: 14, cx: 0, cy: 0 };
+  const spanX = b.maxX - b.minX;
+  const spanY = b.maxY - b.minY;
+  const innerW = Math.max(1, width - 2 * pad);
+  const innerH = Math.max(1, height - 2 * pad);
+  const zX = spanX > 0 ? Math.log2(innerW / (spanX * TILE)) : MAP_MAX_Z;
+  const zY = spanY > 0 ? Math.log2(innerH / (spanY * TILE)) : MAP_MAX_Z;
+  const z = Math.max(0, Math.min(MAP_MAX_Z, Math.min(zX, zY)));
+  return { z, cx: (b.minX + b.maxX) / 2, cy: (b.minY + b.maxY) / 2 };
+}
+
+function chainageLatLon(axis, dist) {
+  const first = axis[0];
+  if (dist <= first.dist0) return { lat: first.lat0, lon: first.lon0 };
+  const last = axis[axis.length - 1];
+  if (dist >= last.dist1) return { lat: last.lat1, lon: last.lon1 };
+  for (const seg of axis) {
+    if (dist < seg.dist0 || dist > seg.dist1) continue;
+    const span = seg.dist1 - seg.dist0;
+    const t = span > 0 ? (dist - seg.dist0) / span : 0;
+    return {
+      lat: seg.lat0 + t * (seg.lat1 - seg.lat0),
+      lon: seg.lon0 + t * (seg.lon1 - seg.lon0)
+    };
+  }
+  return { lat: last.lat1, lon: last.lon1 };
+}
+
+function xmlEscape(value) {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function buildGpx(exp) {
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<gpx version="1.1" creator="speedcheck" xmlns="' + GPX_NS + '">',
+    "<trk>",
+    "<name>" + xmlEscape(exp.name) + "</name>"
+  ];
+  for (const seg of exp.trksegs) {
+    lines.push("<trkseg>");
+    for (const p of seg) {
+      lines.push('<trkpt lat="' + p.lat + '" lon="' + p.lon + '">');
+      if (p.ele != null) lines.push("<ele>" + p.ele + "</ele>");
+      lines.push("<time>" + p.time + "</time>");
+      lines.push("</trkpt>");
+    }
+    lines.push("</trkseg>");
+  }
+  lines.push("</trk>", "</gpx>", "");
+  return lines.join("\n");
+}
+
+function createMap(tracks, axis) {
+  const slot = document.getElementById("map");
+  const TILE = 256;
+  const hosts = ["a", "b", "c"];
+  const key = tracks.map((track) => track.name).join("\n");
+  const wrap = document.createElement("div");
+  wrap.className = "map-inset";
+  slot.replaceChildren(wrap);
+  let W = Math.max(1, wrap.clientWidth);
+  let H = Math.max(1, wrap.clientHeight);
+  if (!mapView || mapView.key !== key) mapView = { key, ...fitMapView(tracks, W, H) };
+  const view = mapView;
+  const tiles = document.createElement("div");
+  tiles.className = "tiles";
+  wrap.appendChild(tiles);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Loaded tracks");
+  wrap.appendChild(svg);
+  const marker = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  marker.setAttribute("r", "7");
+  marker.setAttribute("fill", "#fff");
+  marker.setAttribute("stroke", "#111");
+  marker.setAttribute("stroke-width", "2.5");
+  marker.setAttribute("visibility", "hidden");
+  const zoom = document.createElement("div");
+  zoom.className = "map-zoom";
+  for (const [label, step, title] of [["+", 0.5, "Zoom in"], ["−", -0.5, "Zoom out"], ["⌖", 0, "Fit tracks"]]) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = label;
+    btn.title = title;
+    btn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (step === 0) {
+        const fit = fitMapView(tracks, W, H);
+        view.z = fit.z;
+        view.cx = fit.cx;
+        view.cy = fit.cy;
+      } else {
+        view.z = Math.max(0, Math.min(MAP_MAX_Z, view.z + step));
+      }
+      paint();
+    });
+    zoom.appendChild(btn);
+  }
+  wrap.appendChild(zoom);
+  const attr = document.createElement("div");
+  attr.className = "map-attr";
+  attr.textContent = "© OpenTopoMap (CC-BY-SA)";
+  wrap.appendChild(attr);
+  const imgs = new Map();
+  let cursor = null;
+  let draft = null;
+  let drawing = null;
+  if (drawMode) wrap.style.cursor = "crosshair";
+
+  function pointerLatLon(ev) {
+    readSize();
+    const rect = wrap.getBoundingClientRect();
+    const mx = ev.clientX - rect.left - (rect.width - W) / 2;
+    const my = ev.clientY - rect.top - (rect.height - H) / 2;
+    const scale = TILE * 2 ** view.z;
+    const originX = view.cx * scale - W / 2;
+    const originY = view.cy * scale - H / 2;
+    const worldX = (originX + mx) / scale;
+    const worldY = (originY + my) / scale;
+    return {
+      lon: worldX * 360 - 180,
+      lat: Math.atan(Math.sinh(Math.PI * (1 - 2 * worldY))) * 180 / Math.PI
+    };
+  }
+
+  function placeMarker(originX, originY, scale) {
+    if (!cursor) {
+      marker.setAttribute("visibility", "hidden");
+      return;
+    }
+    marker.setAttribute("cx", String(mercX(cursor.lon) * scale - originX));
+    marker.setAttribute("cy", String(mercY(cursor.lat) * scale - originY));
+    marker.setAttribute("visibility", "visible");
+  }
+
+  function readSize() {
+    W = Math.max(1, wrap.clientWidth);
+    H = Math.max(1, wrap.clientHeight);
+  }
+
+  function paint() {
+    readSize();
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const scale = TILE * 2 ** view.z;
+    const originX = view.cx * scale - W / 2;
+    const originY = view.cy * scale - H / 2;
+    const tz = Math.max(0, Math.min(MAP_TILE_Z, Math.floor(view.z)));
+    const tilePx = TILE * 2 ** (view.z - tz);
+    const n = 2 ** tz;
+    const x0 = Math.floor(originX / tilePx);
+    const y0 = Math.floor(originY / tilePx);
+    const x1 = Math.floor((originX + W - 1) / tilePx);
+    const y1 = Math.floor((originY + H - 1) / tilePx);
+    const need = new Set();
+    for (let tx = x0; tx <= x1; tx++) {
+      for (let ty = y0; ty <= y1; ty++) {
+        if (tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
+        const id = tz + "/" + tx + "/" + ty;
+        need.add(id);
+        let img = imgs.get(id);
+        if (!img) {
+          img = document.createElement("img");
+          img.alt = "";
+          img.draggable = false;
+          const host = hosts[(tx + ty) % hosts.length];
+          img.src = "https://" + host + ".tile.opentopomap.org/" + tz + "/" + tx + "/" + ty + ".png";
+          tiles.appendChild(img);
+          imgs.set(id, img);
+        }
+        img.style.left = (tx * tilePx - originX) + "px";
+        img.style.top = (ty * tilePx - originY) + "px";
+        img.style.width = tilePx + "px";
+        img.style.height = tilePx + "px";
+      }
+    }
+    for (const [id, img] of imgs) {
+      if (need.has(id)) continue;
+      img.remove();
+      imgs.delete(id);
+    }
+    svg.replaceChildren();
+    const px = (lon) => mercX(lon) * scale - originX;
+    const py = (lat) => mercY(lat) * scale - originY;
+    for (const track of tracks) {
+      for (const seg of track.segs) {
+        if (seg.length < 2) continue;
+        const d = pathData(seg, (p) => [px(p.lon), py(p.lat)]);
+        for (const [stroke, width] of [["#fff", "4.2"], [track.color, "2.2"]]) {
+          addStroke(svg, d, { stroke, "stroke-width": width });
+        }
+      }
+      for (const run of track.mapRuns) {
+        if (run.length < 2) continue;
+        addStroke(svg, pathData(run, (p) => [px(p.lon), py(p.lat)]), {
+          stroke: SLOW, "stroke-width": "5"
+        });
+      }
+    }
+    const strokeGate = (gate, color) => {
+      if (!gate) return;
+      addStroke(svg, pathData([gate.a, gate.b], (p) => [px(p.lon), py(p.lat)]), {
+        stroke: color, "stroke-width": "3"
+      });
+    };
+    strokeGate(gates.start, START_LINE);
+    strokeGate(gates.end, END_LINE);
+    strokeGate(draft, drawMode === "end" ? END_LINE : START_LINE);
+    svg.appendChild(marker);
+    placeMarker(originX, originY, scale);
+  }
+
+  wrap.addEventListener("dragstart", (ev) => ev.preventDefault());
+  wrap.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    readSize();
+    const rect = wrap.getBoundingClientRect();
+    const mx = ev.clientX - rect.left - (rect.width - W) / 2;
+    const my = ev.clientY - rect.top - (rect.height - H) / 2;
+    const oldScale = TILE * 2 ** view.z;
+    const worldX = (view.cx * oldScale - W / 2 + mx) / oldScale;
+    const worldY = (view.cy * oldScale - H / 2 + my) / oldScale;
+    const step = wheelStep(ev);
+    if (!step) return;
+    const nz = Math.max(0, Math.min(MAP_MAX_Z, view.z - step));
+    if (nz === view.z) return;
+    const newScale = TILE * 2 ** nz;
+    view.z = nz;
+    view.cx = worldX + (W / 2 - mx) / newScale;
+    view.cy = worldY + (H / 2 - my) / newScale;
+    paint();
+  }, { passive: false });
+
+  let drag = null;
+  wrap.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest(".map-zoom")) return;
+    ev.preventDefault();
+    wrap.setPointerCapture(ev.pointerId);
+    if (drawMode) {
+      const p = pointerLatLon(ev);
+      draft = { a: p, b: p };
+      drawing = { id: ev.pointerId };
+      return;
+    }
+    drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, cx: view.cx, cy: view.cy };
+    wrap.classList.add("dragging");
+  });
+  wrap.addEventListener("pointermove", (ev) => {
+    if (drawing && ev.pointerId === drawing.id) {
+      draft.b = pointerLatLon(ev);
+      paint();
+      return;
+    }
+    if (!drag || ev.pointerId !== drag.id) return;
+    const scale = TILE * 2 ** view.z;
+    view.cx = drag.cx - (ev.clientX - drag.x) / scale;
+    view.cy = drag.cy - (ev.clientY - drag.y) / scale;
+    paint();
+  });
+  const endDrag = (ev) => {
+    if (drawing && ev.pointerId === drawing.id) {
+      const line = draft;
+      draft = null;
+      drawing = null;
+      if (line && hav(line.a.lat, line.a.lon, line.b.lat, line.b.lon) > 1) {
+        gates[drawMode] = line;
+        drawMode = null;
+        syncLineButtons();
+        draw();
+      } else {
+        paint();
+      }
+      return;
+    }
+    if (!drag || ev.pointerId !== drag.id) return;
+    drag = null;
+    wrap.classList.remove("dragging");
+  };
+  wrap.addEventListener("pointerup", endDrag);
+  wrap.addEventListener("pointercancel", endDrag);
+  new ResizeObserver(() => paint()).observe(wrap);
+
+  paint();
+  mapApi = {
+    fit(track) {
+      readSize();
+      const next = fitMapView([track], W, H);
+      view.z = next.z;
+      view.cx = next.cx;
+      view.cy = next.cy;
+      paint();
+    },
+    fitSpan(d0, d1) {
+      if (!axis.length || !(d1 > d0)) return;
+      const pts = [];
+      const push = (p) => {
+        const last = pts[pts.length - 1];
+        if (last && last.lat === p.lat && last.lon === p.lon) return;
+        pts.push(p);
+      };
+      push(chainageLatLon(axis, d0));
+      for (const seg of axis) {
+        if (seg.dist0 >= d0 && seg.dist0 <= d1) push({ lat: seg.lat0, lon: seg.lon0 });
+        if (seg.dist1 >= d0 && seg.dist1 <= d1) push({ lat: seg.lat1, lon: seg.lon1 });
+      }
+      push(chainageLatLon(axis, d1));
+      readSize();
+      const next = fitMapView([{ segs: [pts] }], W, H);
+      view.z = next.z;
+      view.cx = next.cx;
+      view.cy = next.cy;
+      paint();
+    }
+  };
+  return {
+    el: wrap,
+    setCursor(dist) {
+      cursor = dist == null || !axis.length ? null : chainageLatLon(axis, dist);
+      const scale = TILE * 2 ** view.z;
+      placeMarker(view.cx * scale - W / 2, view.cy * scale - H / 2, scale);
+    }
+  };
+}
+
+function pathData(points, xy) {
+  let d = "";
+  let pen = false;
+  for (const p of points) {
+    const c = p && xy(p);
+    if (!c || !Number.isFinite(c[0]) || !Number.isFinite(c[1])) {
+      pen = false;
+      continue;
+    }
+    d += (pen ? "L" : "M") + c[0].toFixed(2) + " " + c[1].toFixed(2) + " ";
+    pen = true;
+  }
+  return d;
+}
+
+function addStroke(parent, d, attrs) {
+  if (!d) return;
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", d);
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("stroke-linecap", "round");
+  for (const key in attrs) path.setAttribute(key, attrs[key]);
+  parent.appendChild(path);
+}
+
+function line(x1, y1, x2, y2, stroke) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  el.setAttribute("x1", x1);
+  el.setAttribute("y1", y1);
+  el.setAttribute("x2", x2);
+  el.setAttribute("y2", y2);
+  el.setAttribute("stroke", stroke);
+  return el;
+}
+
+function text(x, y, value, anchor, fill) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", "text");
+  el.setAttribute("x", x);
+  el.setAttribute("y", y);
+  el.setAttribute("text-anchor", anchor);
+  el.setAttribute("fill", fill);
+  el.setAttribute("font-size", "11");
+  el.setAttribute("font-family", "system-ui, sans-serif");
+  el.textContent = value;
+  return el;
+}
+
+function lapLabel(name, lap, count) {
+  const title = name.replace(/\.gpx$/i, "");
+  if (count > 1) return title + " Lap " + lap;
+  return name;
+}
+
+function markedRuns(ride) {
+  if (!ride.sections.length) return ride.mapRuns;
+  const out = [];
+  for (const section of ride.sections) out.push(...clipRuns(ride.mapRuns, section.start, section.end));
+  return out;
+}
+
+function fillDownload(tracks) {
+  const word = limits().above ? "fast" : "slow";
+  document.getElementById("download-title").textContent = word === "fast" ? "Fast sections" : "Slow sections";
+  slowExports.clear();
+  let any = false;
+  const gated = gates.start && gates.end;
+  for (const ride of tracks) {
+    const parts = ride.sections.length
+      ? ride.sections.map((section, i) => ({ section, lap: i + 1, count: ride.sections.length }))
+      : (gated ? [] : [{ section: null, lap: 0, count: 0 }]);
+    for (const part of parts) {
+      const runs = part.section
+        ? clipRuns(ride.mapRuns, part.section.start, part.section.end)
+        : ride.mapRuns;
+      const trksegs = runs.map((run) => run.map((p) => ({
+        lat: p.lat, lon: p.lon, ele: p.ele, time: p.time
+      })));
+      if (!trksegs.length) continue;
+      any = true;
+      const label = lapLabel(ride.name, part.lap, part.count);
+      const base = label.replace(/\.gpx$/i, "").replace(/[\\/:*?"<>|]+/g, "_");
+      slowExports.set(ride.key + ":" + part.lap, {
+        trksegs,
+        label,
+        name: label + " " + word + " sections",
+        filename: word + "_" + base + ".gpx"
+      });
+    }
+  }
+  document.getElementById("download").disabled = !any;
+  const dialog = document.getElementById("download-dialog");
+  if (dialog.open) dialog.close();
+}
+
+function saveGpx(exp) {
+  const blob = new Blob([buildGpx(exp)], { type: "application/gpx+xml" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = exp.filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function openDownload() {
+  const ready = [...slowExports.values()].filter((exp) => exp.trksegs.length);
+  if (!ready.length) return;
+  const list = document.getElementById("download-track");
+  list.replaceChildren();
+  for (const exp of ready) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = exp.label;
+    button.addEventListener("click", () => {
+      saveGpx(exp);
+      document.getElementById("download-dialog").close();
+    });
+    list.appendChild(button);
+  }
+  document.getElementById("download-dialog").showModal();
+}
+
+function draw() {
+  const lim = limits();
+  const legend = document.getElementById("legend");
+  const panels = document.getElementById("panels");
+  legend.replaceChildren();
+  panels.replaceChildren();
+  if (!rides.length) {
+    fillDownload([]);
+    document.getElementById("map").replaceChildren();
+    mapApi = null;
+    mapView = null;
+    return;
+  }
+  const computed = rides.map((ride, i) => {
+    const built = rideSeries(ride, lim.width, lim.grade, lim.speed, lim.above);
+    return {
+      ride,
+      key: String(i),
+      name: ride.name,
+      on: ride.on,
+      color: COLORS[i % COLORS.length],
+      segs: ride.segs,
+      pts: built.pts,
+      axis: built.axis,
+      mapRuns: built.mapRuns
+    };
+  });
+  const shown = computed.filter((ride) => ride.on);
+  for (const ride of shown) ride.sections = sectionsOf(ride.axis);
+  const withLaps = shown.filter((ride) => ride.sections.length);
+  let series = [];
+  let ref = null;
+  if (withLaps.length) {
+    ref = referenceOf(withLaps);
+    for (const ride of withLaps) {
+      const count = ride.sections.length;
+      const colorAt = COLORS.indexOf(ride.color);
+      ride.sections.forEach((section, i) => {
+        series.push({
+          name: lapLabel(ride.name, i + 1, count),
+          color: COLORS[(colorAt + i * 5) % COLORS.length],
+          pts: fromStart(clipPts(ride.pts, section.start, section.end), section.start)
+        });
+      });
+    }
+  }
+  fillDownload(shown);
+  for (const ride of computed) {
+    const label = document.createElement("label");
+    if (!ride.on) label.classList.add("off");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = ride.on;
+    box.addEventListener("change", () => {
+      ride.ride.on = box.checked;
+      draw();
+    });
+    const sw = document.createElement("i");
+    sw.style.background = ride.color;
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = ride.name;
+    label.append(box, sw, name);
+    label.dataset.tip = "Check to show this track. Click the name to frame it on the map.";
+    label.addEventListener("click", (ev) => {
+      if (ev.target === box) return;
+      ev.preventDefault();
+      if (mapApi) mapApi.fit({ segs: ride.segs });
+    });
+    if (ride.on && gates.start && gates.end && !ride.sections.length) {
+      const missed = document.createElement("span");
+      missed.className = "rmse";
+      missed.textContent = "not crossed";
+      label.append(missed);
+    } else if (ride.on && ride.sections.length > 1) {
+      const laps = document.createElement("span");
+      laps.className = "rmse";
+      laps.textContent = ride.sections.length + " laps";
+      label.append(laps);
+    }
+    legend.appendChild(label);
+  }
+  if (!shown.length) {
+    document.getElementById("map").replaceChildren();
+    mapApi = null;
+    const panel = document.createElement("section");
+    panel.className = "panel";
+    const note = document.createElement("p");
+    note.className = "empty";
+    note.textContent = "No files selected.";
+    panel.appendChild(note);
+    panels.appendChild(panel);
+    return;
+  }
+  const mapTracks = shown.map((ride) => ({
+    name: ride.name,
+    color: ride.color,
+    segs: ride.segs,
+    mapRuns: markedRuns(ride)
+  }));
+  if (!withLaps.length) {
+    createMap(mapTracks, []);
+    const panel = document.createElement("section");
+    panel.className = "panel";
+    const note = document.createElement("p");
+    note.className = "empty";
+    note.textContent = gates.start && gates.end
+      ? "No track is crossed by the start line and then the end line."
+      : "Draw a start line and an end line across the tracks.";
+    panel.appendChild(note);
+    panels.appendChild(panel);
+    return;
+  }
+  panels.appendChild(drawPanel(series, mapTracks, ref.axis, ref.sections[0].start));
+}
+
+document.getElementById("draw-start").addEventListener("click", () => {
+  drawMode = drawMode === "start" ? null : "start";
+  syncLineButtons();
+});
+document.getElementById("draw-end").addEventListener("click", () => {
+  drawMode = drawMode === "end" ? null : "end";
+  syncLineButtons();
+});
+
+document.getElementById("ui-toggle").addEventListener("click", () => {
+  document.body.classList.toggle("ui-off");
+  document.getElementById("ui-toggle").textContent = document.body.classList.contains("ui-off") ? "Show UI" : "Hide UI";
+});
+
+document.getElementById("download").addEventListener("click", openDownload);
+document.getElementById("download-close").addEventListener("click", () => {
+  document.getElementById("download-dialog").close();
+});
+
+const split = document.getElementById("split");
+const topPane = document.querySelector(".top");
+function splitLimits() {
+  const room = window.innerHeight - split.offsetHeight;
+  const min = Math.min(window.innerHeight * 0.25, room / 2);
+  return { min, max: room - min };
+}
+function setSplit(px) {
+  const lim = splitLimits();
+  topPane.style.height = Math.max(lim.min, Math.min(lim.max, px)) + "px";
+}
+split.addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0) return;
+  ev.preventDefault();
+  split.setPointerCapture(ev.pointerId);
+  const startY = ev.clientY;
+  const startH = topPane.getBoundingClientRect().height;
+  const move = (e) => setSplit(startH + e.clientY - startY);
+  const end = () => {
+    split.removeEventListener("pointermove", move);
+    split.removeEventListener("pointerup", end);
+    split.removeEventListener("pointercancel", end);
+  };
+  split.addEventListener("pointermove", move);
+  split.addEventListener("pointerup", end);
+  split.addEventListener("pointercancel", end);
+});
+window.addEventListener("resize", () => {
+  if (topPane.style.height) setSplit(topPane.getBoundingClientRect().height);
+});
+
+const helpTip = document.getElementById("help-tip");
+function placeHelp(host) {
+  const box = host.getBoundingClientRect();
+  const margin = 8;
+  let left = box.left;
+  let top = box.bottom + 6;
+  const tipBox = helpTip.getBoundingClientRect();
+  if (left + tipBox.width > window.innerWidth - margin) left = window.innerWidth - margin - tipBox.width;
+  if (left < margin) left = margin;
+  if (top + tipBox.height > window.innerHeight - margin) top = box.top - 6 - tipBox.height;
+  if (top < margin) top = margin;
+  helpTip.style.left = left + "px";
+  helpTip.style.top = top + "px";
+}
+document.addEventListener("mouseover", (ev) => {
+  const host = ev.target.closest("[data-tip]");
+  if (!host) {
+    helpTip.classList.remove("on");
+    return;
+  }
+  helpTip.textContent = host.dataset.tip;
+  helpTip.classList.add("on");
+  placeHelp(host);
+});
+document.addEventListener("scroll", () => helpTip.classList.remove("on"), true);
