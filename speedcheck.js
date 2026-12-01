@@ -3,6 +3,8 @@ const GPX_NS = "http://www.topografix.com/GPX/1/1";
 const MAP_MAX_Z = 22;
 const MAP_TILE_Z = 17;
 const SLOW = "#e6a23c";
+const FAST = "#3b82f6";
+let markColor = SLOW;
 const START_LINE = "#3dd68c";
 const END_LINE = "#5dade2";
 const COLORS = ["#c2410c", "#1d4ed8", "#047857", "#7c3aed", "#b45309", "#0f766e", "#be123c", "#1e3a8a", "#3f6212", "#9d174d", "#0369a1", "#854d0e"];
@@ -450,7 +452,7 @@ function drawPanel(series, mapTracks, axis, origin) {
     )), { stroke: s.color, "stroke-width": "1.6" });
     addStroke(svg, pathData(s.pts, (p) => (
       p && p.slow && Number.isFinite(p.x) && Number.isFinite(p.y) ? [xScale(p.x), yScale(p.y)] : null
-    )), { stroke: SLOW, "stroke-width": "3.2" });
+    )), { stroke: markColor, "stroke-width": "3.2" });
   }
 
   const hover = line(0, pad.t, 0, pad.t + plotH, "#f3f0e8");
@@ -832,7 +834,7 @@ function createMap(tracks, axis) {
       for (const run of track.mapRuns) {
         if (run.length < 2) continue;
         addStroke(svg, pathData(run, (p) => [px(p.lon), py(p.lat)]), {
-          stroke: SLOW, "stroke-width": "5"
+          stroke: markColor, "stroke-width": "5"
         });
       }
     }
@@ -1086,6 +1088,7 @@ function openDownload() {
 
 function draw() {
   const lim = limits();
+  markColor = lim.above ? FAST : SLOW;
   const legend = document.getElementById("legend");
   const panels = document.getElementById("panels");
   legend.replaceChildren();

@@ -20,7 +20,7 @@
   <div class="controls">
     <fieldset>
       <legend>Check</legend>
-      <label data-tip="Slow/fast sections are found when the window speed is under this, or over it when Above is selected. Amber coloured sections in the plot are runs of at least two points.">Speed <select id="speed-side"><option value="below" selected>below</option><option value="above">above</option></select> <input id="speed" type="number" min="0" step="1" value="5"> km/h</label>
+      <label data-tip="Slow/fast sections are found when the window speed is under this, or over it when Above is selected. Amber marks slow sections. Blue marks fast sections. A mark needs at least two points.">Speed <select id="speed-side"><option value="below" selected>below</option><option value="above">above</option></select> <input id="speed" type="number" min="0" step="1" value="5"> km/h</label>
       <label data-tip="Slow/fast sections are only found when the stretch under the window is steeper than this value. Only applied when both ends have elevation. With no elevation the grade test is skipped and only speed decides.">Downhill steeper than <input id="grade" type="number" min="0" step="1" value="5"> %</label>
       <label data-tip="Window length used for speed and grade. Speed is that distance divided by the time across it. Grade is one straight drop from the start of the window to the end, so small elevation kinks do not count. A longer window smooths the curve.">Window <input id="window" type="number" min="1" step="1" value="50"> m</label>
     </fieldset>
@@ -44,7 +44,7 @@
 </div>
 <details class="hint">
   <summary>How this works</summary>
-  <p>Find the slow/fast sections of a ride. Load another GPX when you want to compare passes of the same trail. Draw a start line and an end line across the tracks. A track is plotted only where the start line crosses it and the end line crosses it further along. Each later pair is another lap, named Lap 1, Lap 2, and so on. Draw either line again and the plot is replaced. The window straightens the grade: the drop is one straight line over that length, so the small kinks in the elevation do not count. Amber marks where the speed is under the limit, or over it when Above is selected, and, when the track has elevation, the drop is steeper than the grade. That mark is drawn on every loaded track. Download Sections (gpx) opens a list of the laps that have slow/fast sections. Pick one and that lap is written. <a href="explain.html" target="_blank" rel="noopener">Full explanation</a>.</p>
+  <p>Find the slow/fast sections of a ride. Load another GPX when you want to compare passes of the same trail. Draw a start line and an end line across the tracks. A track is plotted only where the start line crosses it and the end line crosses it further along. Each later pair is another lap, named Lap 1, Lap 2, and so on. Draw either line again and the plot is replaced. The window straightens the grade: the drop is one straight line over that length, so the small kinks in the elevation do not count. Amber marks where the speed is under the limit. Blue marks where it is over the limit when Above is selected. When the track has elevation, the drop also has to be steeper than the grade. That mark is drawn on every loaded track. Download Sections (gpx) opens a list of the laps that have slow/fast sections. Pick one and that lap is written. <a href="explain.html" target="_blank" rel="noopener">Full explanation</a>.</p>
 </details>
 </div>
 <div id="map"></div>
