@@ -161,10 +161,16 @@
     font-style: normal;
     font-display: swap;
   }
+  @property --spotx {
+    syntax: "<percentage>";
+    inherits: true;
+    initial-value: -20%;
+  }
   h1 {
-    display: flex;
-    align-items: center;
-    gap: 0.28em;
+    position: relative;
+    isolation: isolate;
+    width: fit-content;
+    max-width: 100%;
     margin: 0;
     font-family: "Tower of Silence", sans-serif;
     font-style: normal;
@@ -173,7 +179,50 @@
     letter-spacing: 0.02em;
     line-height: 1;
   }
-  h1 img { height: 0.8em; width: auto; display: block; }
+  h1 .face {
+    display: flex;
+    align-items: center;
+    gap: 0.28em;
+    text-shadow: 0 0 14px rgb(255 255 255 / 55%), 0 1px 2px rgb(255 255 255 / 40%);
+  }
+  h1 .face img {
+    height: 0.8em;
+    width: auto;
+    display: block;
+    filter: drop-shadow(0 0 12px rgb(255 255 255 / 55%)) drop-shadow(0 1px 2px rgb(255 255 255 / 40%));
+  }
+  h1 .spot {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    user-select: none;
+    filter: blur(6px);
+    animation: title-flash 3.4s ease-in-out infinite;
+  }
+  h1 .spot-word,
+  h1 .spot-mark {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(1.15em 75% at var(--spotx) 50%, rgb(255 255 255 / 95%) 0%, transparent 62%);
+  }
+  h1 .spot-word {
+    color: transparent;
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+  h1 .spot-mark {
+    -webkit-mask: url("radar.svg") right center / auto 0.8em no-repeat;
+    mask: url("radar.svg") right center / auto 0.8em no-repeat;
+  }
+  @keyframes title-flash {
+    0% { --spotx: -12%; }
+    42% { --spotx: 112%; }
+    100% { --spotx: 112%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    h1 .spot { display: none; }
+  }
   #help-tip {
     display: none;
     position: fixed;
@@ -197,6 +246,30 @@
     align-items: center;
     gap: 6px 12px;
   }
+  .controls fieldset.check {
+    display: grid;
+    grid-template-columns: max-content max-content max-content 5.5em max-content;
+    align-items: center;
+    justify-content: start;
+    column-gap: 6px;
+    row-gap: 6px;
+  }
+  .controls fieldset.check > label {
+    display: grid;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
+    align-items: center;
+  }
+  .controls fieldset.check > label > span:first-child { grid-column: 1; }
+  .controls fieldset.check > label > span:last-child { grid-column: 5; }
+  .controls fieldset.check #speed-side,
+  .controls fieldset.check #grade-side { grid-column: 2; }
+  .controls fieldset.check #grade-dir { grid-column: 3; }
+  .controls fieldset.check #speed,
+  .controls fieldset.check #grade,
+  .controls fieldset.check #window { grid-column: 4; }
+  .controls fieldset.check select,
+  .controls fieldset.check input[type="number"] { width: 100%; }
   legend { padding: 0 4px; font-size: 12px; color: var(--muted); }
   label { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
   label.off { color: var(--muted); }
@@ -270,7 +343,11 @@
     user-select: none;
   }
   .map-inset.dragging { cursor: grabbing; }
-  .map-inset .tiles { position: absolute; inset: 0; }
+  .map-inset .tiles {
+    position: absolute;
+    inset: 0;
+    filter: brightness(0.72) contrast(1.06);
+  }
   .map-inset img {
     position: absolute;
     pointer-events: none;
@@ -288,6 +365,14 @@
     gap: 4px;
   }
   .map-zoom button { width: 28px; padding: 0; }
+  .map-zoom button.base {
+    width: auto;
+    min-width: 28px;
+    margin-top: 8px;
+    padding: 0 6px;
+    font-size: 11px;
+  }
+  .map-zoom button.base.on { border-color: var(--text); }
   .map-attr {
     position: absolute;
     left: 0;
@@ -299,3 +384,4 @@
     color: var(--text);
     background: color-mix(in srgb, var(--bg) 82%, transparent);
   }
+  .map-attr a { color: inherit; }

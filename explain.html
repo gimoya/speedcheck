@@ -19,31 +19,99 @@
     --gap: 8px;
     --radius: 6px;
   }
+  @font-face {
+    font-family: "Tower of Silence";
+    src: url("Tower-of-Silence-Semi-Italic.ttf") format("truetype");
+    font-weight: 100 900;
+    font-style: normal;
+    font-display: swap;
+  }
   body {
     margin: 0;
     min-height: 100vh;
     box-sizing: border-box;
-    padding: var(--gap);
-    font: 14px/1.45 system-ui, sans-serif;
+    padding: 24px var(--gap);
+    font: 15px/1.5 system-ui, sans-serif;
     color: var(--text);
     background: var(--bg);
   }
   main {
-    max-width: 42rem;
+    max-width: 40rem;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
-    gap: var(--gap);
+    gap: 16px;
   }
   article, details {
     margin: 0;
     border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--surface);
-    padding: var(--gap) 10px;
+    padding: 14px 16px;
   }
-  h1 { font-size: 16px; margin: 0 0 var(--gap); font-weight: 650; line-height: 28px; }
-  h2 { font-size: 13px; margin: 0 0 4px; font-weight: 650; color: var(--text); }
+  @property --spotx {
+    syntax: "<percentage>";
+    inherits: true;
+    initial-value: -20%;
+  }
+  h1 {
+    position: relative;
+    isolation: isolate;
+    width: fit-content;
+    max-width: 100%;
+    margin: 0;
+    font-family: "Tower of Silence", sans-serif;
+    font-style: normal;
+    font-weight: 400;
+    font-size: 4em;
+    letter-spacing: 0.02em;
+    line-height: 1;
+  }
+  h1 .face {
+    display: flex;
+    align-items: center;
+    gap: 0.28em;
+    text-shadow: 0 0 14px rgb(255 255 255 / 55%), 0 1px 2px rgb(255 255 255 / 40%);
+  }
+  h1 .face img {
+    height: 0.8em;
+    width: auto;
+    display: block;
+    filter: drop-shadow(0 0 12px rgb(255 255 255 / 55%)) drop-shadow(0 1px 2px rgb(255 255 255 / 40%));
+  }
+  h1 .spot {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    user-select: none;
+    filter: blur(6px);
+    animation: title-flash 3.4s ease-in-out infinite;
+  }
+  h1 .spot-word,
+  h1 .spot-mark {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(1.15em 75% at var(--spotx) 50%, rgb(255 255 255 / 95%) 0%, transparent 62%);
+  }
+  h1 .spot-word {
+    color: transparent;
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+  h1 .spot-mark {
+    -webkit-mask: url("radar.svg") right center / auto 0.8em no-repeat;
+    mask: url("radar.svg") right center / auto 0.8em no-repeat;
+  }
+  @keyframes title-flash {
+    0% { --spotx: -12%; }
+    42% { --spotx: 112%; }
+    100% { --spotx: 112%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    h1 .spot { display: none; }
+  }
+  h2 { font-size: 13px; margin: 0 0 6px; font-weight: 650; color: var(--text); letter-spacing: 0.04em; text-transform: uppercase; }
   p { margin: 0 0 8px; }
   p:last-child { margin-bottom: 0; }
   a { color: var(--text); }
@@ -59,8 +127,11 @@
 </head>
 <body>
 <main>
+  <h1>
+    <span class="spot" aria-hidden="true"><span class="spot-word">speedcheck</span><span class="spot-mark"></span></span>
+    <span class="face">speedcheck<img src="radar.svg" alt=""></span>
+  </h1>
   <article>
-    <h1>speedcheck</h1>
     <h2>Purpose</h2>
     <p>Find the slow/fast sections of a ride. Load a second GPX, or more, when you want to compare passes of the same trail.</p>
   </article>
@@ -68,8 +139,8 @@
   <article>
     <h2>Usage</h2>
     <p>Load one or more GPX files. Every track point needs a time. Elevation is optional. The GPX root needs an XML namespace. On the map, draw a start line and an end line across the tracks. The plot starts then, and it contains only the part of a track between a start crossing and the next end crossing. A track that laps the route is cut at every later pair: Lap 1, Lap 2, and so on. A track that misses either line is left out. Draw either line again to replace the plot.</p>
-    <p>Set the window, the grade, and the speed. The window is a length along the ride, in metres, and it starts at 50. Speed is that length divided by the time across it. Below marks where that speed is under the limit. Above marks where it is over the limit. Grade is the drop over the same length, and only when both ends have elevation. The window straightens the grade: the drop is one straight line from the start of the window to the end, so the small kinks in the elevation do not count.</p>
-    <p>Amber marks a slow section on every loaded track. Blue marks a fast section. With elevation it also has to be steeper than the grade. A single point is not marked. Download Sections (gpx) opens a list of the laps that have slow/fast sections. Pick one and that lap is written.</p>
+    <p>Set the window, the grade, and the speed. The window is a length along the ride, in metres, and it starts at 30. Speed is that length divided by the time across it. Below marks where that speed is under the limit. Above marks where it is over the limit. Grade is the slope over the same length, and only when both ends have elevation. Downhill above keeps a drop steeper than the percent. Uphill above keeps a climb steeper than the percent, which cuts off anything flatter. Below keeps that slope under the percent, so flat and the other direction stay in. The window straightens the grade: the slope is one straight line from the start of the window to the end, so the small kinks in the elevation do not count.</p>
+    <p>Red marks a slow section on every loaded track. Blue marks a fast section. With elevation it also has to pass the grade. A single point is not marked. Download Sections (gpx) opens a list of the laps that have slow/fast sections. Pick one and that lap is written.</p>
   </article>
 </main>
 </body>

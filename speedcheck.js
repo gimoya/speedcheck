@@ -1,16 +1,29 @@
 const R_EARTH = 6371000;
 const GPX_NS = "http://www.topografix.com/GPX/1/1";
 const MAP_MAX_Z = 22;
-const MAP_TILE_Z = 17;
-const SLOW = "#e6a23c";
+const MAP_TILE_Z = 19;
+const SLOW = "#f04444";
 const FAST = "#3b82f6";
+const MARK_HALO = "#2c3036";
 let markColor = SLOW;
 const START_LINE = "#3dd68c";
 const END_LINE = "#5dade2";
 const COLORS = ["#c2410c", "#1d4ed8", "#047857", "#7c3aed", "#b45309", "#0f766e", "#be123c", "#1e3a8a", "#3f6212", "#9d174d", "#0369a1", "#854d0e"];
 
+const MAP_BASES = {
+  topo: {
+    src: (z, x, y) => "https://tile.tracestrack.com/topo__/" + z + "/" + x + "/" + y + ".png?key=3e42a34cc017771733149a4097431ecd",
+    attr: '&copy; <a href="https://www.tracestrack.com/">Tracestrack</a>, &copy; <a href="https://openstreetmap.org">OpenStreetMap</a> contributors'
+  },
+  hybrid: {
+    src: (z, x, y) => "https://mt" + ((x + y) % 4) + ".google.com/vt/lyrs=y&x=" + x + "&y=" + y + "&z=" + z,
+    attr: '&copy; <a href="https://www.google.com/maps">Google</a>'
+  }
+};
+
 let rides = [];
 let mapView = null;
+let mapBase = "topo";
 let plotView = null;
 const slowExports = new Map();
 let drawMode = null;
@@ -40,10 +53,19 @@ document.getElementById("files").addEventListener("change", async (ev) => {
   draw();
 });
 
+const gradeInput = document.getElementById("grade");
+gradeInput.addEventListener("beforeinput", (ev) => {
+  if (ev.data && ev.data.includes("-")) ev.preventDefault();
+});
+gradeInput.addEventListener("input", () => {
+  if (gradeInput.value.includes("-")) gradeInput.value = gradeInput.value.replace(/-/g, "");
+});
 for (const el of document.querySelectorAll("#window, #grade, #speed")) {
   el.addEventListener("input", draw);
 }
-document.getElementById("speed-side").addEventListener("change", draw);
+for (const el of document.querySelectorAll("#speed-side, #grade-side, #grade-dir")) {
+  el.addEventListener("change", draw);
+}
 for (const el of document.querySelectorAll('input[name="cutside"]')) {
   el.addEventListener("change", draw);
 }
@@ -140,7 +162,7 @@ function atDist(segs, dist) {
   return null;
 }
 
-function rideSeries(ride, width, gradePct, speedKmh, above) {
+function rideSeries(ride, width, gradePct, speedKmh, above, gradeAbove, uphill) {
   const pts = [];
   const axis = [];
   const mapRuns = [];
@@ -192,7 +214,12 @@ function rideSeries(ride, width, gradePct, speedKmh, above) {
       const runHoriz = seg.horiz1 - start.horiz;
       const hasZ = start.ele != null && seg.ele1 != null;
       let keep = above ? speed > speedKmh : speed < speedKmh;
-      if (hasZ) keep = runHoriz > 0 && keep && (start.ele - seg.ele1) / runHoriz > gradeMin;
+      if (hasZ) {
+        const climb = (seg.ele1 - start.ele) / runHoriz;
+        const directed = uphill ? climb : -climb;
+        const gradeOk = gradeAbove ? directed > gradeMin : directed < gradeMin;
+        keep = runHoriz > 0 && keep && gradeOk;
+      }
       const sample = {
         y: speed,
         lat: seg.lat1,
@@ -216,7 +243,9 @@ function limits() {
     width: Number(document.getElementById("window").value),
     grade: Number(document.getElementById("grade").value),
     speed: Number(document.getElementById("speed").value),
-    above: document.getElementById("speed-side").value === "above"
+    above: document.getElementById("speed-side").value === "above",
+    gradeAbove: document.getElementById("grade-side").value === "above",
+    uphill: document.getElementById("grade-dir").value === "up"
   };
 }
 
@@ -371,7 +400,7 @@ function wheelStep(ev) {
 function drawPanel(series, mapTracks, axis, origin) {
   const W = 920;
   const H = 280;
-  const pad = { l: 64, r: 16, t: 16, b: 36 };
+  const pad = { l: 64, r: 16, t: 16, b: 44 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
   let xMax = -Infinity;
@@ -433,7 +462,7 @@ function drawPanel(series, mapTracks, axis, origin) {
   for (const x of xTicks) {
     const px = xScale(x);
     grid.appendChild(line(px, pad.t, px, pad.t + plotH, "#2e333c"));
-    grid.appendChild(text(px, H - 14, formatNumber(x / xDiv, xStep / xDiv) + " " + xUnit, "middle", "#b7b2a8"));
+    grid.appendChild(text(px, H - 22, formatNumber(x / xDiv, xStep / xDiv) + " " + xUnit, "middle", "#b7b2a8"));
   }
   for (let y = Math.ceil(yMin / yStep) * yStep; y <= yMax; y += yStep) {
     const py = yScale(y);
@@ -693,7 +722,6 @@ function buildGpx(exp) {
 function createMap(tracks, axis) {
   const slot = document.getElementById("map");
   const TILE = 256;
-  const hosts = ["a", "b", "c"];
   const key = tracks.map((track) => track.name).join("\n");
   const wrap = document.createElement("div");
   wrap.className = "map-inset";
@@ -738,15 +766,33 @@ function createMap(tracks, axis) {
     });
     zoom.appendChild(btn);
   }
+  const baseBtn = document.createElement("button");
+  baseBtn.type = "button";
+  baseBtn.className = "base";
+  baseBtn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+  baseBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    mapBase = mapBase === "hybrid" ? "topo" : "hybrid";
+    syncBase();
+    paint();
+  });
+  zoom.appendChild(baseBtn);
   wrap.appendChild(zoom);
   const attr = document.createElement("div");
   attr.className = "map-attr";
-  attr.textContent = "© OpenTopoMap (CC-BY-SA)";
   wrap.appendChild(attr);
+  const syncBase = () => {
+    const on = mapBase === "hybrid";
+    baseBtn.textContent = on ? "Hybrid" : "Topo";
+    baseBtn.title = on ? "Google hybrid. Click for the topo map." : "Topo map. Click for Google hybrid.";
+    baseBtn.classList.toggle("on", on);
+    attr.innerHTML = MAP_BASES[mapBase].attr;
+  };
+  syncBase();
   const imgs = new Map();
   let cursor = null;
   let draft = null;
-  let drawing = null;
+  let anchor = null;
   if (drawMode) wrap.style.cursor = "crosshair";
 
   function pointerLatLon(ev) {
@@ -797,15 +843,14 @@ function createMap(tracks, axis) {
     for (let tx = x0; tx <= x1; tx++) {
       for (let ty = y0; ty <= y1; ty++) {
         if (tx < 0 || ty < 0 || tx >= n || ty >= n) continue;
-        const id = tz + "/" + tx + "/" + ty;
+        const id = mapBase + "/" + tz + "/" + tx + "/" + ty;
         need.add(id);
         let img = imgs.get(id);
         if (!img) {
           img = document.createElement("img");
           img.alt = "";
           img.draggable = false;
-          const host = hosts[(tx + ty) % hosts.length];
-          img.src = "https://" + host + ".tile.opentopomap.org/" + tz + "/" + tx + "/" + ty + ".png";
+          img.src = MAP_BASES[mapBase].src(tz, tx, ty);
           tiles.appendChild(img);
           imgs.set(id, img);
         }
@@ -833,9 +878,9 @@ function createMap(tracks, axis) {
       }
       for (const run of track.mapRuns) {
         if (run.length < 2) continue;
-        addStroke(svg, pathData(run, (p) => [px(p.lon), py(p.lat)]), {
-          stroke: markColor, "stroke-width": "5"
-        });
+        const d = pathData(run, (p) => [px(p.lon), py(p.lat)]);
+        addStroke(svg, d, { stroke: MARK_HALO, "stroke-width": "8" });
+        addStroke(svg, d, { stroke: markColor, "stroke-width": "5" });
       }
     }
     const strokeGate = (gate, color) => {
@@ -877,18 +922,29 @@ function createMap(tracks, axis) {
     if (ev.button !== 0) return;
     if (ev.target.closest(".map-zoom")) return;
     ev.preventDefault();
-    wrap.setPointerCapture(ev.pointerId);
     if (drawMode) {
       const p = pointerLatLon(ev);
-      draft = { a: p, b: p };
-      drawing = { id: ev.pointerId };
+      if (!anchor) {
+        anchor = p;
+        draft = { a: p, b: p };
+        paint();
+        return;
+      }
+      if (!(hav(anchor.lat, anchor.lon, p.lat, p.lon) > 1)) return;
+      gates[drawMode] = { a: anchor, b: p };
+      anchor = null;
+      draft = null;
+      drawMode = null;
+      syncLineButtons();
+      draw();
       return;
     }
+    wrap.setPointerCapture(ev.pointerId);
     drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, cx: view.cx, cy: view.cy };
     wrap.classList.add("dragging");
   });
   wrap.addEventListener("pointermove", (ev) => {
-    if (drawing && ev.pointerId === drawing.id) {
+    if (anchor && drawMode) {
       draft.b = pointerLatLon(ev);
       paint();
       return;
@@ -900,20 +956,6 @@ function createMap(tracks, axis) {
     paint();
   });
   const endDrag = (ev) => {
-    if (drawing && ev.pointerId === drawing.id) {
-      const line = draft;
-      draft = null;
-      drawing = null;
-      if (line && hav(line.a.lat, line.a.lon, line.b.lat, line.b.lon) > 1) {
-        gates[drawMode] = line;
-        drawMode = null;
-        syncLineButtons();
-        draw();
-      } else {
-        paint();
-      }
-      return;
-    }
     if (!drag || ev.pointerId !== drag.id) return;
     drag = null;
     wrap.classList.remove("dragging");
@@ -930,6 +972,11 @@ function createMap(tracks, axis) {
       view.z = next.z;
       view.cx = next.cx;
       view.cy = next.cy;
+      paint();
+    },
+    cancelLine() {
+      anchor = null;
+      draft = null;
       paint();
     },
     fitSpan(d0, d1) {
@@ -1101,7 +1148,7 @@ function draw() {
     return;
   }
   const computed = rides.map((ride, i) => {
-    const built = rideSeries(ride, lim.width, lim.grade, lim.speed, lim.above);
+    const built = rideSeries(ride, lim.width, lim.grade, lim.speed, lim.above, lim.gradeAbove, lim.uphill);
     return {
       ride,
       key: String(i),
@@ -1205,10 +1252,12 @@ function draw() {
 
 document.getElementById("draw-start").addEventListener("click", () => {
   drawMode = drawMode === "start" ? null : "start";
+  if (mapApi) mapApi.cancelLine();
   syncLineButtons();
 });
 document.getElementById("draw-end").addEventListener("click", () => {
   drawMode = drawMode === "end" ? null : "end";
+  if (mapApi) mapApi.cancelLine();
   syncLineButtons();
 });
 
