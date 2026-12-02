@@ -6,8 +6,8 @@ const SLOW = "#f04444";
 const FAST = "#3b82f6";
 const MARK_HALO = "#2c3036";
 let markColor = SLOW;
-const START_LINE = "#3dd68c";
-const END_LINE = "#5dade2";
+const START_LINE = "#22c55e";
+const END_LINE = "#ef4444";
 const COLORS = ["#c2410c", "#1d4ed8", "#047857", "#7c3aed", "#b45309", "#0f766e", "#be123c", "#1e3a8a", "#3f6212", "#9d174d", "#0369a1", "#854d0e"];
 
 const MAP_BASES = {
@@ -226,6 +226,7 @@ function rideSeries(ride, width, gradePct, speedKmh, above, gradeAbove, uphill) 
         lon: seg.lon1,
         dist: seg.dist1,
         ele: seg.ele1,
+        t: seg.t1,
         time: new Date(seg.t1).toISOString(),
         slow: false
       };
@@ -260,6 +261,267 @@ function referenceOf(shown) {
     }
   }
   return best;
+}
+
+function localFrame(lat0, lon0) {
+  const cos0 = Math.cos(lat0 * Math.PI / 180);
+  return {
+    xy(lat, lon) {
+      return [
+        (lon - lon0) * Math.PI / 180 * R_EARTH * cos0,
+        (lat - lat0) * Math.PI / 180 * R_EARTH
+      ];
+    },
+    ll(x, y) {
+      return {
+        lat: lat0 + y / R_EARTH * 180 / Math.PI,
+        lon: lon0 + x / (R_EARTH * cos0) * 180 / Math.PI
+      };
+    }
+  };
+}
+
+function buildPathPts(raw, frame) {
+  const pts = [];
+  let s = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const p = raw[i];
+    const [x, y] = frame.xy(p.lat, p.lon);
+    if (pts.length) {
+      const prev = pts[pts.length - 1];
+      const ds = Math.hypot(x - prev.x, y - prev.y);
+      if (!(ds > 0)) continue;
+      s += ds;
+    }
+    pts.push({ x, y, s, lat: p.lat, lon: p.lon, t: p.t });
+  }
+  return pts;
+}
+
+function sectionPath(axis, start, end) {
+  const a = atDist(axis, start);
+  const b = atDist(axis, end);
+  if (!a || !b || !(end > start)) return null;
+  const raw = [{ lat: a.lat, lon: a.lon, t: a.t }];
+  for (const seg of axis) {
+    if (seg.split) continue;
+    if (!(seg.dist1 > start) || !(seg.dist1 < end)) continue;
+    raw.push({ lat: seg.lat1, lon: seg.lon1, t: seg.t1 });
+  }
+  raw.push({ lat: b.lat, lon: b.lon, t: b.t });
+  const frame = localFrame(a.lat, a.lon);
+  const pts = buildPathPts(raw, frame);
+  if (pts.length < 2) return null;
+  return { pts, length: pts[pts.length - 1].s, frame };
+}
+
+function pointAtS(pts, s) {
+  if (!pts.length) return null;
+  if (s <= pts[0].s) return { ...pts[0], s: pts[0].s };
+  const last = pts[pts.length - 1];
+  if (s >= last.s) return { ...last, s: last.s };
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    if (s > b.s) continue;
+    const span = b.s - a.s;
+    const u = span > 0 ? (s - a.s) / span : 0;
+    const x = lerp(a.x, b.x, u);
+    const y = lerp(a.y, b.y, u);
+    const ll = a.lat != null ? {
+      lat: lerp(a.lat, b.lat, u),
+      lon: lerp(a.lon, b.lon, u)
+    } : null;
+    return {
+      x, y, s,
+      lat: ll ? ll.lat : a.lat,
+      lon: ll ? ll.lon : a.lon,
+      t: Number.isFinite(a.t) && Number.isFinite(b.t) ? lerp(a.t, b.t, u) : a.t
+    };
+  }
+  return { ...last, s: last.s };
+}
+
+function resamplePath(pts, count) {
+  if (pts.length < 2 || count < 2) return pts.slice();
+  const total = pts[pts.length - 1].s;
+  if (!(total > 0)) return pts.slice(0, 1);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const p = pointAtS(pts, total * i / (count - 1));
+    if (p) out.push(p);
+  }
+  return rebuildPathS(out);
+}
+
+function rebuildPathS(pts) {
+  const out = [];
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (out.length) {
+      const prev = out[out.length - 1];
+      const ds = Math.hypot(p.x - prev.x, p.y - prev.y);
+      if (!(ds > 0)) continue;
+      s += ds;
+    }
+    out.push({ x: p.x, y: p.y, s, lat: p.lat, lon: p.lon, t: p.t });
+  }
+  return out;
+}
+
+function projectForward(pts, qx, qy, minS) {
+  if (!pts.length) return null;
+  let best = null;
+  let bestD = Infinity;
+  const floor = Math.max(0, minS);
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1];
+    const b = pts[i];
+    if (b.s < floor) continue;
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const ab2 = abx * abx + aby * aby;
+    let u = ab2 > 0 ? ((qx - a.x) * abx + (qy - a.y) * aby) / ab2 : 0;
+    if (u < 0) u = 0;
+    else if (u > 1) u = 1;
+    let s = a.s + u * (b.s - a.s);
+    if (s < floor) {
+      if (b.s < floor) continue;
+      u = (floor - a.s) / (b.s - a.s);
+      if (u < 0) u = 0;
+      if (u > 1) u = 1;
+      s = floor;
+    }
+    const x = a.x + u * abx;
+    const y = a.y + u * aby;
+    const d = (qx - x) * (qx - x) + (qy - y) * (qy - y);
+    if (d < bestD) {
+      bestD = d;
+      best = {
+        x, y, s,
+        lat: lerp(a.lat, b.lat, u),
+        lon: lerp(a.lon, b.lon, u),
+        t: Number.isFinite(a.t) && Number.isFinite(b.t) ? lerp(a.t, b.t, u) : a.t
+      };
+    }
+  }
+  if (best) return best;
+  const last = pts[pts.length - 1];
+  if (last.s >= floor) return { ...last };
+  return null;
+}
+
+function pickSeedPath(paths) {
+  if (!paths.length) return null;
+  if (paths.length === 1) return paths[0];
+  let sum = 0;
+  for (const p of paths) sum += p.length;
+  const avg = sum / paths.length;
+  let best = paths[0];
+  let bestD = Math.abs(best.length - avg);
+  for (let i = 1; i < paths.length; i++) {
+    const d = Math.abs(paths[i].length - avg);
+    if (d < bestD) {
+      best = paths[i];
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+function meanPathB(paths, count, passes) {
+  const usable = paths.filter((p) => p && p.pts && p.pts.length >= 2);
+  if (!usable.length) return null;
+  const seed = pickSeedPath(usable);
+  const frame = seed.frame || localFrame(seed.pts[0].lat, seed.pts[0].lon);
+  const aligned = usable.map((path) => rebuildInFrame(path, frame));
+  let ref = resamplePath(rebuildInFrame(seed, frame), count);
+  const nPass = Math.max(1, passes);
+  for (let pass = 0; pass < nPass; pass++) {
+    const lastS = aligned.map(() => 0);
+    const averaged = [];
+    for (let k = 0; k < ref.length; k++) {
+      const rk = ref[k];
+      let sx = 0;
+      let sy = 0;
+      let n = 0;
+      for (let i = 0; i < aligned.length; i++) {
+        const hit = projectForward(aligned[i], rk.x, rk.y, lastS[i]);
+        if (!hit) continue;
+        lastS[i] = hit.s;
+        sx += hit.x;
+        sy += hit.y;
+        n += 1;
+      }
+      if (!n) {
+        averaged.push(rk);
+        continue;
+      }
+      const x = sx / n;
+      const y = sy / n;
+      const ll = frame.ll(x, y);
+      averaged.push({ x, y, lat: ll.lat, lon: ll.lon, t: rk.t });
+    }
+    ref = rebuildPathS(averaged);
+  }
+  return { pts: ref, length: ref.length ? ref[ref.length - 1].s : 0, frame };
+}
+
+function rebuildInFrame(path, frame) {
+  const raw = path.pts.map((p) => ({ lat: p.lat, lon: p.lon, t: p.t }));
+  return buildPathPts(raw, frame);
+}
+
+function pathToAxis(path) {
+  const segs = [];
+  for (let i = 1; i < path.pts.length; i++) {
+    const a = path.pts[i - 1];
+    const b = path.pts[i];
+    segs.push({
+      split: false,
+      lat0: a.lat, lon0: a.lon, lat1: b.lat, lon1: b.lon,
+      ele0: null, ele1: null,
+      t0: a.t, t1: b.t,
+      dist0: a.s, dist1: b.s,
+      horiz0: a.s, horiz1: b.s
+    });
+  }
+  return segs;
+}
+
+function projectSpeedPts(speedPts, mean, t0, endHit) {
+  const frame = mean.frame;
+  const out = [];
+  let minS = 0;
+  for (const p of speedPts) {
+    if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+    const [qx, qy] = frame.xy(p.lat, p.lon);
+    const hit = projectForward(mean.pts, qx, qy, minS);
+    if (!hit) continue;
+    minS = hit.s;
+    out.push({ x: hit.s, y: p.y, t: p.t, slow: !!p.slow });
+  }
+  if (!out.length) return out;
+  if (out[0].x > 1e-6 && Number.isFinite(t0)) {
+    // First real sample is after the gate; hold that speed — do not extrapolate
+    // backwards (rising early speed would invent negative values).
+    out.unshift({ x: 0, y: out[0].y, t: t0, slow: false });
+  }
+  if (endHit && Number.isFinite(endHit.lat) && Number.isFinite(endHit.lon)) {
+    const [qx, qy] = frame.xy(endHit.lat, endHit.lon);
+    const hit = projectForward(mean.pts, qx, qy, minS);
+    if (hit && (!out.length || hit.s > out[out.length - 1].x + 1e-6)) {
+      const last = out[out.length - 1];
+      out.push({
+        x: hit.s,
+        y: last ? last.y : 0,
+        t: Number.isFinite(endHit.t) ? endHit.t : (last ? last.t : t0),
+        slow: false
+      });
+    }
+  }
+  return out;
 }
 
 function segmentHit(ax, ay, bx, by, cx, cy, dx, dy) {
@@ -353,12 +615,90 @@ function syncLineButtons() {
 function fromStart(pts, start) {
   return pts.map((p) => {
     if (!p || !Number.isFinite(p.dist)) return null;
-    return { x: p.dist - start, y: p.y, slow: p.slow };
+    return { x: p.dist - start, y: p.y, slow: p.slow, t: p.t };
   });
 }
 
 function finitePts(pts) {
   return pts.filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+}
+
+function medianOf(nums) {
+  if (!nums.length) return NaN;
+  const a = nums.slice().sort((x, y) => x - y);
+  const m = Math.floor(a.length / 2);
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+
+function stepMedian(pts) {
+  const xs = finitePts(pts).map((p) => p.x).sort((a, b) => a - b);
+  const steps = [];
+  for (let i = 1; i < xs.length; i++) {
+    const d = xs[i] - xs[i - 1];
+    if (d > 0) steps.push(d);
+  }
+  return medianOf(steps);
+}
+
+function lerp(a, b, u) {
+  return a + (b - a) * u;
+}
+
+function sampleAtX(pts, x, t0) {
+  const list = finitePts(pts);
+  if (!list.length) return null;
+  if (x <= list[0].x) {
+    const p = list[0];
+    const u = p.x > 0 ? Math.max(0, Math.min(1, x / p.x)) : 0;
+    const t = Number.isFinite(t0) && Number.isFinite(p.t) ? lerp(t0, p.t, u) : p.t;
+    return { x, y: p.y, t, slow: !!p.slow };
+  }
+  const last = list[list.length - 1];
+  if (x >= last.x) return { x: last.x, y: last.y, t: last.t, slow: !!last.slow };
+  for (let i = 1; i < list.length; i++) {
+    const a = list[i - 1];
+    const b = list[i];
+    if (x > b.x) continue;
+    const span = b.x - a.x;
+    const u = span > 0 ? (x - a.x) / span : 0;
+    return {
+      x,
+      y: lerp(a.y, b.y, u),
+      t: Number.isFinite(a.t) && Number.isFinite(b.t) ? lerp(a.t, b.t, u) : a.t,
+      slow: u < 0.5 ? !!a.slow : !!b.slow
+    };
+  }
+  return null;
+}
+
+function densifySeries(seriesList) {
+  let delta = Infinity;
+  for (const s of seriesList) {
+    const step = stepMedian(s.pts);
+    if (step > 0 && step < delta) delta = step;
+  }
+  if (!(delta > 0) || !(delta < Infinity)) return;
+  for (const s of seriesList) {
+    const list = finitePts(s.pts);
+    if (!list.length) continue;
+    const end = list[list.length - 1].x;
+    if (!(end > 0)) {
+      const p0 = sampleAtX(s.pts, 0, s.t0);
+      s.pts = p0 ? [p0] : [];
+      continue;
+    }
+    const out = [];
+    const n = Math.floor(end / delta);
+    for (let i = 0; i <= n; i++) {
+      const p = sampleAtX(s.pts, i * delta, s.t0);
+      if (p) out.push(p);
+    }
+    if (!out.length || Math.abs(out[out.length - 1].x - end) > delta * 1e-6) {
+      const p = sampleAtX(s.pts, end, s.t0);
+      if (p) out.push({ ...p, x: end });
+    }
+    s.pts = out;
+  }
 }
 
 function niceStep(span, count) {
@@ -389,6 +729,29 @@ function formatSpeed(kmh) {
   return formatNumber(kmh, 0.1);
 }
 
+function formatGap(ms) {
+  const s = Math.max(0, ms) / 1000;
+  if (s < 60) return "+" + s.toFixed(1) + " s";
+  const m = Math.floor(s / 60);
+  const rem = s - m * 60;
+  return "+" + m + ":" + String(Math.floor(rem)).padStart(2, "0");
+}
+
+function setTipLines(tip, x, y, lines, fill) {
+  tip.replaceChildren();
+  tip.setAttribute("x", String(x));
+  tip.setAttribute("y", String(y));
+  tip.setAttribute("fill", fill);
+  tip.setAttribute("visibility", "visible");
+  for (let i = 0; i < lines.length; i++) {
+    const span = document.createElementNS("http://www.w3.org/2000/svg", "tspan");
+    span.setAttribute("x", String(x));
+    span.setAttribute("dy", i === 0 ? "0" : "1.15em");
+    span.textContent = lines[i];
+    tip.appendChild(span);
+  }
+}
+
 function wheelStep(ev) {
   let dy = ev.deltaY;
   if (ev.deltaMode === 1) dy *= 16;
@@ -400,7 +763,7 @@ function wheelStep(ev) {
 function drawPanel(series, mapTracks, axis, origin) {
   const W = 920;
   const H = 280;
-  const pad = { l: 64, r: 16, t: 16, b: 44 };
+  const pad = { l: 78, r: 16, t: 16, b: 44 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
   let xMax = -Infinity;
@@ -415,12 +778,6 @@ function drawPanel(series, mapTracks, axis, origin) {
   }
   const panel = document.createElement("section");
   panel.className = "panel";
-  const h2 = document.createElement("h2");
-  h2.textContent = "Speed (km/h)";
-  panel.appendChild(h2);
-  const readout = document.createElement("div");
-  readout.className = "readout";
-  panel.appendChild(readout);
   if (!Number.isFinite(yMin)) {
     const p = document.createElement("p");
     p.className = "empty";
@@ -473,7 +830,11 @@ function drawPanel(series, mapTracks, axis, origin) {
   svg.appendChild(grid);
   svg.appendChild(line(pad.l, pad.t, pad.l, pad.t + plotH, "#c8c3b8"));
   svg.appendChild(line(pad.l, pad.t + plotH, pad.l + plotW, pad.t + plotH, "#c8c3b8"));
-  svg.appendChild(text(pad.l + plotW / 2, H - 6, "Distance from the start line", "middle", "#b7b2a8"));
+  svg.appendChild(text(pad.l + plotW / 2, H - 6, "Distance along middle path", "middle", "#b7b2a8"));
+  const yMid = pad.t + plotH / 2;
+  const yLabel = text(14, yMid, "Speed (km/h)", "middle", "#b7b2a8");
+  yLabel.setAttribute("transform", "rotate(-90 14 " + yMid + ")");
+  svg.appendChild(yLabel);
 
   for (const s of series) {
     addStroke(svg, pathData(s.pts, (p) => (
@@ -487,6 +848,14 @@ function drawPanel(series, mapTracks, axis, origin) {
   const hover = line(0, pad.t, 0, pad.t + plotH, "#f3f0e8");
   hover.setAttribute("visibility", "hidden");
   svg.appendChild(hover);
+  const tip = text(0, 0, "", "start", "#f3f0e8");
+  tip.setAttribute("visibility", "hidden");
+  tip.setAttribute("font-size", "12");
+  tip.setAttribute("font-weight", "650");
+  tip.setAttribute("paint-order", "stroke");
+  tip.setAttribute("stroke", "#121418");
+  tip.setAttribute("stroke-width", "3");
+  svg.appendChild(tip);
   const map = createMap(mapTracks, axis);
   const fullView = () => {
     plotView = null;
@@ -595,10 +964,12 @@ function drawPanel(series, mapTracks, axis, origin) {
     const cursor = svg.createSVGPoint();
     cursor.x = ev.clientX;
     cursor.y = ev.clientY;
-    const px = cursor.matrixTransform(ctm.inverse()).x;
+    const pSvg = cursor.matrixTransform(ctm.inverse());
+    const px = pSvg.x;
+    const py = pSvg.y;
     if (px < pad.l || px > pad.l + plotW) {
       hover.setAttribute("visibility", "hidden");
-      readout.textContent = "";
+      tip.setAttribute("visibility", "hidden");
       map.setCursor(null);
       return;
     }
@@ -607,7 +978,9 @@ function drawPanel(series, mapTracks, axis, origin) {
     hover.setAttribute("x2", String(px));
     hover.setAttribute("visibility", "visible");
     map.setCursor(origin + x);
-    const bits = [formatDistance(x)];
+    const samples = [];
+    let hot = -1;
+    let hotDy = 12;
     for (const s of series) {
       let best = null;
       let bestDx = Infinity;
@@ -619,14 +992,38 @@ function drawPanel(series, mapTracks, axis, origin) {
           best = p;
         }
       }
-      if (!best) continue;
-      bits.push(s.name + " " + formatSpeed(best.y) + " km/h");
+      if (!best || !Number.isFinite(best.t) || !Number.isFinite(s.t0)) continue;
+      if (bestDx > 2) continue;
+      const elapsed = best.t - s.t0;
+      if (!(elapsed >= 0)) continue;
+      const dy = Math.abs(yScale(best.y) - py);
+      const i = samples.length;
+      samples.push({ s, best, elapsed });
+      if (dy < hotDy) {
+        hotDy = dy;
+        hot = i;
+      }
     }
-    readout.textContent = bits.join("  ");
+    if (hot >= 0) {
+      let bestElapsed = Infinity;
+      for (const row of samples) {
+        if (row.elapsed < bestElapsed) bestElapsed = row.elapsed;
+      }
+      const hit = samples[hot];
+      const ty = yScale(hit.best.y);
+      const lines = [
+        hit.s.name,
+        formatSpeed(hit.best.y) + " km/h",
+        formatGap(hit.elapsed - bestElapsed)
+      ];
+      setTipLines(tip, px + 8, ty - 8 - (lines.length - 1) * 14, lines, hit.s.color);
+    } else {
+      tip.setAttribute("visibility", "hidden");
+    }
   });
   svg.addEventListener("mouseleave", () => {
     hover.setAttribute("visibility", "hidden");
-    readout.textContent = "";
+    tip.setAttribute("visibility", "hidden");
     map.setCursor(null);
   });
   panel.appendChild(svg);
@@ -882,6 +1279,24 @@ function createMap(tracks, axis) {
         addStroke(svg, d, { stroke: MARK_HALO, "stroke-width": "8" });
         addStroke(svg, d, { stroke: markColor, "stroke-width": "5" });
       }
+    }
+    if (axis.length) {
+      const refPts = [{ lat: axis[0].lat0, lon: axis[0].lon0 }];
+      for (const seg of axis) refPts.push({ lat: seg.lat1, lon: seg.lon1 });
+      const refD = pathData(refPts, (p) => [px(p.lon), py(p.lat)]);
+      addStroke(svg, refD, {
+        stroke: "#111",
+        "stroke-width": "3.2",
+        "stroke-dasharray": "7 7",
+        "stroke-linecap": "butt"
+      });
+      addStroke(svg, refD, {
+        stroke: "#fff",
+        "stroke-width": "3.2",
+        "stroke-dasharray": "7 7",
+        "stroke-dashoffset": "7",
+        "stroke-linecap": "butt"
+      });
     }
     const strokeGate = (gate, color) => {
       if (!gate) return;
@@ -1165,19 +1580,38 @@ function draw() {
   for (const ride of shown) ride.sections = sectionsOf(ride.axis);
   const withLaps = shown.filter((ride) => ride.sections.length);
   let series = [];
-  let ref = null;
+  let mean = null;
   if (withLaps.length) {
-    ref = referenceOf(withLaps);
+    const laps = [];
     for (const ride of withLaps) {
       const count = ride.sections.length;
       const colorAt = COLORS.indexOf(ride.color);
       ride.sections.forEach((section, i) => {
-        series.push({
+        const path = sectionPath(ride.axis, section.start, section.end);
+        if (!path) return;
+        const startHit = atDist(ride.axis, section.start);
+        const endHit = atDist(ride.axis, section.end);
+        laps.push({
           name: lapLabel(ride.name, i + 1, count),
           color: COLORS[(colorAt + i * 5) % COLORS.length],
-          pts: fromStart(clipPts(ride.pts, section.start, section.end), section.start)
+          path,
+          speedPts: clipPts(ride.pts, section.start, section.end),
+          t0: startHit ? startHit.t : null,
+          endHit
         });
       });
+    }
+    mean = meanPathB(laps.map((lap) => lap.path), 200, 2);
+    if (mean) {
+      for (const lap of laps) {
+        series.push({
+          name: lap.name,
+          color: lap.color,
+          pts: projectSpeedPts(lap.speedPts, mean, lap.t0, lap.endHit),
+          t0: lap.t0
+        });
+      }
+      densifySeries(series);
     }
   }
   fillDownload(shown);
@@ -1247,7 +1681,18 @@ function draw() {
     panels.appendChild(panel);
     return;
   }
-  panels.appendChild(drawPanel(series, mapTracks, ref.axis, ref.sections[0].start));
+  if (!mean || !series.length) {
+    createMap(mapTracks, []);
+    const panel = document.createElement("section");
+    panel.className = "panel";
+    const note = document.createElement("p");
+    note.className = "empty";
+    note.textContent = "Could not build a middle path from the crossed tracks.";
+    panel.appendChild(note);
+    panels.appendChild(panel);
+    return;
+  }
+  panels.appendChild(drawPanel(series, mapTracks, pathToAxis(mean), 0));
 }
 
 document.getElementById("draw-start").addEventListener("click", () => {
@@ -1327,3 +1772,21 @@ document.addEventListener("mouseover", (ev) => {
   placeHelp(host);
 });
 document.addEventListener("scroll", () => helpTip.classList.remove("on"), true);
+
+window.__sc = {
+  latLonToClient(lat, lon) {
+    const wrap = document.querySelector("#map .map-inset");
+    if (!wrap || !mapView) return null;
+    const W = Math.max(1, wrap.clientWidth);
+    const H = Math.max(1, wrap.clientHeight);
+    const TILE = 256;
+    const scale = TILE * 2 ** mapView.z;
+    const originX = mapView.cx * scale - W / 2;
+    const originY = mapView.cy * scale - H / 2;
+    const r = wrap.getBoundingClientRect();
+    return {
+      x: r.left + mercX(lon) * scale - originX,
+      y: r.top + mercY(lat) * scale - originY
+    };
+  }
+};

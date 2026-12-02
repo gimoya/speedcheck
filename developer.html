@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>speedcheck — developer</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon.ico" sizes="any">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #121418;
+    --surface: #1b1e24;
+    --raise: #262a32;
+    --line: #3a3f49;
+    --text: #e8e6e1;
+    --muted: #9b968c;
+    --gap: 8px;
+    --radius: 6px;
+    --accent: #5dade2;
+  }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    box-sizing: border-box;
+    padding: 24px var(--gap);
+    font: 15px/1.5 system-ui, sans-serif;
+    color: var(--text);
+    background: var(--bg);
+  }
+  main {
+    max-width: 44rem;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 1.6rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .lede {
+    margin: 0;
+    color: var(--muted);
+  }
+  article, details {
+    margin: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 14px 16px;
+  }
+  h2 {
+    font-size: 13px;
+    margin: 0 0 6px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  h3 {
+    font-size: 14px;
+    margin: 12px 0 4px;
+    font-weight: 650;
+  }
+  p, li { margin: 0 0 8px; }
+  p:last-child, li:last-child { margin-bottom: 0; }
+  ul, ol { margin: 0 0 8px; padding-left: 1.25rem; }
+  a { color: var(--accent); }
+  code, pre {
+    font: 12px/1.45 ui-monospace, Consolas, monospace;
+  }
+  code {
+    background: var(--raise);
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+  pre {
+    margin: 8px 0 0;
+    padding: 10px 12px;
+    background: var(--raise);
+    border-radius: var(--radius);
+    overflow: auto;
+    white-space: pre-wrap;
+  }
+  .tag {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--raise);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    vertical-align: middle;
+  }
+  .tag.on {
+    color: #121418;
+    background: var(--accent);
+  }
+  summary { cursor: pointer; font-weight: 650; }
+  details p, details ul, details ol, details pre, details h3 { margin-top: 8px; }
+  nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>speedcheck — developer notes</h1>
+  <p class="lede">How multi-track distance and “time behind” are built. User-facing docs stay in <a href="explain.html">explain.html</a>. App: <a href="index.html">index.html</a>.</p>
+  <nav>
+    <a href="#problem">Problem</a>
+    <a href="#shipped">What we ship</a>
+    <a href="#method-a">Method A</a>
+    <a href="#method-b">Method B</a>
+    <a href="#method-c">Method C</a>
+    <a href="#envelope">Envelope</a>
+    <a href="#gaps">Time behind</a>
+    <a href="#densify">Densify</a>
+  </nav>
+
+  <article id="problem">
+    <h2>Problem</h2>
+    <p>Each GPX has its own path length between the start and end gates. A wider line or GPS wander means more metres. If the plot x-axis is “metres along that ride,” curves start and end at different x, and “time to x metres” is not the same place on the trail.</p>
+    <p>We need a shared ruler: one middle path through the corridor, then every ride’s speed samples get an x by projecting onto that path.</p>
+  </article>
+
+  <article id="shipped">
+    <h2>What speedcheck ships</h2>
+    <p><span class="tag on">active</span> <strong>Method B</strong> with seed = section path whose length is closest to the mean length of all start→end sections. Two average passes. Speed samples project onto the mean path (forward-only). Time behind is elapsed from each start crossing to the hovered mean-path x, minus the fastest elapsed among rides that have a sample within 2 m of that x. Series are densified onto a shared step and shared end ≈ mean path length.</p>
+    <p>Code entry points in <code>speedcheck.js</code>: <code>sectionPath</code>, <code>pickSeedPath</code>, <code>meanPathB</code>, <code>projectForward</code>, <code>projectSpeedPts</code>, <code>densifySeries</code>.</p>
+  </article>
+
+  <details id="method-a">
+    <summary>Method A — mean by arc-length fraction <span class="tag">not used</span></summary>
+    <h3>Idea</h3>
+    <p>Resample every path to the same count of points at fractions <code>u = 0 … 1</code> of <em>that path’s own</em> length. Average XY at each index.</p>
+    <h3>Steps</h3>
+    <ol>
+      <li>Clip each ride to start→end.</li>
+      <li>Resample to M points at distance <code>u · L_i</code>.</li>
+      <li><code>mean[k] = average_i path_i[k]</code> in a local metre frame.</li>
+    </ol>
+    <h3>Pros / cons</h3>
+    <ul>
+      <li>Simple; no projection loop.</li>
+      <li>Same <code>u</code> is not the same place if lengths differ (detours pull correspondence).</li>
+    </ul>
+  </details>
+
+  <details id="method-b" open>
+    <summary>Method B — project onto seed, average hits <span class="tag on">shipped</span></summary>
+    <h3>Idea</h3>
+    <p>Pick a seed polyline. Resample it by arc length. At each seed vertex, find the closest point on every other path (search only forward along that path). Average those XY hits. Optionally repeat with the new polyline as seed.</p>
+    <h3>Seed choice here</h3>
+    <p>Not the longest (often the jankiest). Use the path whose length is closest to the <strong>average</strong> length of all section paths — a typical line through the corridor.</p>
+    <h3>Steps (as implemented)</h3>
+    <ol>
+      <li>Build a polyline per lap from gate crossings (<code>sectionPath</code>), in a local XY frame.</li>
+      <li><code>pickSeedPath</code> → closest to mean length.</li>
+      <li>Rebuild every path into the seed’s frame; resample seed to 200 vertices.</li>
+      <li>For each vertex, <code>projectForward</code> onto each path with a per-path minimum chainage so mapping does not jump backwards.</li>
+      <li>Average the hit coordinates; rebuild cumulative s; run a second pass.</li>
+      <li>Project each speed sample’s lat/lon onto the mean path → plot x. Prepend x = 0 at start time <code>t0</code>.</li>
+    </ol>
+    <h3>Pros / cons</h3>
+    <ul>
+      <li>Same x ≈ same place on the corridor; ends land near the mean path length.</li>
+      <li>One wild ride still pulls the mean (Method C / median would resist that).</li>
+      <li>Hairpins can still confuse closest-point if the corridor overlaps itself; forward-only limits the damage.</li>
+    </ul>
+    <pre>seed = closest_to_mean_length(paths)
+ref  = resample(seed, 200)
+for pass in 1..2:
+  for each vertex r on ref:
+    hits = [forward_project(path, r) for path in paths]
+    mean_vertex = average(hits)
+  ref = polyline(mean_vertices)</pre>
+  </details>
+
+  <details id="method-c">
+    <summary>Method C — same as B, median of hits <span class="tag">not used</span></summary>
+    <h3>Idea</h3>
+    <p>Identical pipeline to B, but at each vertex take the <strong>median</strong> of hit X and Y (or geometric median) instead of the mean. Optionally drop hits farther than a residual threshold.</p>
+    <h3>When it helps</h3>
+    <p>Many tracks and occasional outliers. With N = 2, median ≈ midpoint and buys nothing. With N = 3, median is the middle hit — usable but jumpy. We keep B for simplicity until large packs are common.</p>
+  </details>
+
+  <details id="envelope">
+    <summary>Envelope → medial axis <span class="tag">not used</span></summary>
+    <h3>Idea</h3>
+    <p>Buffer every start→end path, union the buffers into a corridor polygon (or raster blob). Extract a centerline: medial axis, straight skeleton, or distance-transform ridge / morphological thinning. Prune spurs.</p>
+    <h3>Vs mean of paths</h3>
+    <ul>
+      <li>Middle of the <em>occupied region</em>, not the centroid of the rides you happened to load.</li>
+      <li>Heavier; needs a buffer width and spur pruning.</li>
+      <li>Similar look to Method B on a clean parallel corridor.</li>
+    </ul>
+  </details>
+
+  <article id="gaps">
+    <h2>Time behind</h2>
+    <p>For ride i at mean-path chainage x:</p>
+    <pre>elapsed_i(x) = t_i(x) − t_i(start gate)
+gap_i(x)     = elapsed_i(x) − min_j elapsed_j(x)</pre>
+    <p>Only rides with a densified sample within 2 m of the cursor x enter the min. That is “who reached this place on the middle path first,” not “who first rode N metres on their own GPS.”</p>
+    <p>Hover tip: name, speed km/h, gap (<code>+0.0 s</code> if leading).</p>
+  </article>
+
+  <article id="densify">
+    <h2>Densify (shared node step)</h2>
+    <p>After projection, each series still has irregular x spacing. <code>densifySeries</code> takes the minimum median step among series as Δ, then resamples every series onto <code>0, Δ, 2Δ, …</code> out to that series’ own end on the mean path (linear interp of speed and time; x = 0 forced). Ends already sit near the same mean-path length because of projection.</p>
+  </article>
+
+  <article>
+    <h2>Own-path chainage (old behaviour)</h2>
+    <p>Previously x was <code>dist − section.start</code> on each ride. Densify alone could force a common Δ and x = 0, but ends still differed with path length, and gaps compared unequal geometry. Replaced by Method B projection.</p>
+  </article>
+</main>
+</body>
+</html>
