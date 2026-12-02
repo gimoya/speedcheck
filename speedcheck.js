@@ -848,6 +848,12 @@ function drawPanel(series, mapTracks, axis, origin) {
   const hover = line(0, pad.t, 0, pad.t + plotH, "#f3f0e8");
   hover.setAttribute("visibility", "hidden");
   svg.appendChild(hover);
+  const hitDot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  hitDot.setAttribute("r", "4.5");
+  hitDot.setAttribute("stroke", "#121418");
+  hitDot.setAttribute("stroke-width", "1.5");
+  hitDot.setAttribute("visibility", "hidden");
+  svg.appendChild(hitDot);
   const tip = text(0, 0, "", "start", "#f3f0e8");
   tip.setAttribute("visibility", "hidden");
   tip.setAttribute("font-size", "12");
@@ -969,6 +975,7 @@ function drawPanel(series, mapTracks, axis, origin) {
     const py = pSvg.y;
     if (px < pad.l || px > pad.l + plotW) {
       hover.setAttribute("visibility", "hidden");
+      hitDot.setAttribute("visibility", "hidden");
       tip.setAttribute("visibility", "hidden");
       map.setCursor(null);
       return;
@@ -980,20 +987,11 @@ function drawPanel(series, mapTracks, axis, origin) {
     map.setCursor(origin + x);
     const samples = [];
     let hot = -1;
-    let hotDy = 12;
+    let hotDy = Infinity;
     for (const s of series) {
-      let best = null;
-      let bestDx = Infinity;
-      for (const p of s.pts) {
-        if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
-        const dx = Math.abs(p.x - x);
-        if (dx < bestDx) {
-          bestDx = dx;
-          best = p;
-        }
-      }
-      if (!best || !Number.isFinite(best.t) || !Number.isFinite(s.t0)) continue;
-      if (bestDx > 2) continue;
+      if (!Number.isFinite(s.t0)) continue;
+      const best = sampleAtX(s.pts, x, s.t0);
+      if (!best || !Number.isFinite(best.y) || !Number.isFinite(best.t)) continue;
       const elapsed = best.t - s.t0;
       if (!(elapsed >= 0)) continue;
       const dy = Math.abs(yScale(best.y) - py);
@@ -1010,19 +1008,31 @@ function drawPanel(series, mapTracks, axis, origin) {
         if (row.elapsed < bestElapsed) bestElapsed = row.elapsed;
       }
       const hit = samples[hot];
+      const tx = xScale(hit.best.x);
       const ty = yScale(hit.best.y);
+      hitDot.setAttribute("cx", String(tx));
+      hitDot.setAttribute("cy", String(ty));
+      hitDot.setAttribute("fill", hit.s.color);
+      hitDot.setAttribute("visibility", "visible");
       const lines = [
         hit.s.name,
         formatSpeed(hit.best.y) + " km/h",
         formatGap(hit.elapsed - bestElapsed)
       ];
-      setTipLines(tip, px + 8, ty - 8 - (lines.length - 1) * 14, lines, hit.s.color);
+      const tipBlock = (lines.length - 1) * 14;
+      let tipY = ty - tipBlock / 2;
+      tipY = Math.max(pad.t + 10, Math.min(tipY, pad.t + plotH - 4));
+      const tipX = tx + 10 > pad.l + plotW - 120 ? tx - 10 : tx + 10;
+      tip.setAttribute("text-anchor", tipX < tx ? "end" : "start");
+      setTipLines(tip, tipX, tipY, lines, hit.s.color);
     } else {
+      hitDot.setAttribute("visibility", "hidden");
       tip.setAttribute("visibility", "hidden");
     }
   });
   svg.addEventListener("mouseleave", () => {
     hover.setAttribute("visibility", "hidden");
+    hitDot.setAttribute("visibility", "hidden");
     tip.setAttribute("visibility", "hidden");
     map.setCursor(null);
   });

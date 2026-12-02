@@ -1,14 +1,13 @@
 # Desktop demo GIF: pick GPX samples → draw start/end → hover plot.
 from __future__ import annotations
 
+import argparse
 import http.server
-import math
 import shutil
 import socketserver
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -51,10 +50,13 @@ CURSOR = r"""
 """
 
 n = 0
+recording = True
 
 
 def shot(page, copies: int = 1) -> None:
     global n
+    if not recording:
+        return
     FRAMES.mkdir(parents=True, exist_ok=True)
     src = FRAMES / f"{n:04d}.png"
     page.screenshot(path=str(src), type="png")
@@ -65,6 +67,9 @@ def shot(page, copies: int = 1) -> None:
 
 
 def wait_shot(page, ms: int, step: int = 140) -> None:
+    if not recording:
+        page.wait_for_timeout(ms)
+        return
     elapsed = 0
     while elapsed < ms:
         shot(page)
@@ -79,8 +84,11 @@ def cursor_to(page, x: float, y: float, steps: int = 7) -> None:
         nx = x0 + (x - x0) * i / steps
         ny = y0 + (y - y0) * i / steps
         page.evaluate("([x,y]) => window.__moveCursor(x,y)", [nx, ny])
-        shot(page)
-        page.wait_for_timeout(30)
+        if recording:
+            shot(page)
+            page.wait_for_timeout(30)
+        else:
+            page.wait_for_timeout(10)
 
 
 def click_xy(page, x: float, y: float) -> None:
@@ -151,16 +159,117 @@ def serve(root: Path, port: int) -> socketserver.TCPServer:
     return httpd
 
 
+def clear_from(start: int) -> None:
+    if not FRAMES.exists():
+        FRAMES.mkdir(parents=True)
+        return
+    for path in FRAMES.glob("*.png"):
+        try:
+            idx = int(path.stem)
+        except ValueError:
+            continue
+        if idx >= start:
+            path.unlink()
+
+
+def hit_dot_client(page) -> tuple[float, float] | None:
+    """Screen position of the plot hit-dot (snapped to series), if lit."""
+    pt = page.evaluate(
+        """() => {
+          const svg = document.querySelector("#panels .plot");
+          if (!svg) return null;
+          const dot = [...svg.querySelectorAll("circle")].find(
+            (c) => c.getAttribute("r") === "4.5" && c.getAttribute("visibility") !== "hidden"
+          );
+          if (!dot) return null;
+          const ctm = svg.getScreenCTM();
+          if (!ctm) return null;
+          const p = svg.createSVGPoint();
+          p.x = +dot.getAttribute("cx");
+          p.y = +dot.getAttribute("cy");
+          const s = p.matrixTransform(ctm);
+          return { x: s.x, y: s.y };
+        }"""
+    )
+    if not pt:
+        return None
+    return float(pt["x"]), float(pt["y"])
+
+
+def tip_lines(page) -> list[str]:
+    return page.evaluate(
+        """() => {
+          const tip = [...document.querySelectorAll("#panels .plot text")]
+            .find((t) => t.getAttribute("font-weight") === "650");
+          if (!tip || tip.getAttribute("visibility") === "hidden") return [];
+          return [...tip.querySelectorAll("tspan")].map((t) => t.textContent);
+        }"""
+    )
+
+
+def place_cursor(page, x: float, y: float) -> None:
+    page.mouse.move(x, y)
+    page.evaluate("([x,y]) => window.__moveCursor(x,y)", [x, y])
+
+
+def hover_on_series(page, box: dict) -> tuple[float, float]:
+    """Move to plot x, then snap cursor onto the lit series hit-dot."""
+    hx = box["x"] + box["width"] * 0.52
+    hy = box["y"] + box["height"] * 0.34
+    place_cursor(page, hx, hy)
+    page.wait_for_timeout(120)
+    snapped = hit_dot_client(page)
+    if snapped:
+        return snapped
+    return hx, hy
+
+
+def move_to_leader(page, hx: float, hy: float, box: dict) -> tuple[float, float]:
+    """Nudge up the plot until tip shows +0.0 s (fastest at this x), snap to hit-dot."""
+    top = box["y"] + box["height"] * 0.10
+    y = hy
+    found = (hx, hy)
+    while y > top:
+        y -= 6
+        place_cursor(page, hx, y)
+        page.wait_for_timeout(35)
+        lines = tip_lines(page)
+        gap = lines[-1] if lines else ""
+        if gap.startswith("+0.0") or gap.startswith("+0,0"):
+            snapped = hit_dot_client(page)
+            found = snapped or (hx, y)
+            break
+    place_cursor(page, found[0], found[1])
+    page.wait_for_timeout(80)
+    snapped = hit_dot_client(page)
+    return snapped or found
+
+
 def main() -> int:
-    global n
+    global n, recording
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--from", dest="from_frame", type=int, default=None)
+    args = parser.parse_args()
+    resume = args.from_frame
+
     if not GPX_FILES:
         print("no gpx in", SAMPLES, file=sys.stderr)
         return 1
 
-    if FRAMES.exists():
-        shutil.rmtree(FRAMES)
-    FRAMES.mkdir(parents=True)
-    n = 0
+    if resume is None:
+        if FRAMES.exists():
+            shutil.rmtree(FRAMES)
+        FRAMES.mkdir(parents=True)
+        n = 0
+        recording = True
+    else:
+        if not (FRAMES / f"{resume - 1:04d}.png").exists() and resume > 0:
+            print(f"missing frame {resume - 1:04d}.png — cannot resume", file=sys.stderr)
+            return 1
+        clear_from(resume)
+        n = resume
+        recording = False
+        print(f"resume from {resume:04d} (setup silent, then record)", file=sys.stderr)
 
     httpd = serve(ROOT, PORT)
     try:
@@ -213,7 +322,12 @@ def main() -> int:
             set_speed(page, "5")
             wait_shot(page, 700)
 
-            # Slight plot zoom only, then hover a curve and hold on the tip.
+            # From here: plot zoom + hover (resume recording if requested).
+            if resume is not None:
+                recording = True
+                n = resume
+                print(f"recording from {n:04d}", file=sys.stderr)
+
             plot = page.locator("#panels .plot")
             box = plot.bounding_box()
             if box:
@@ -228,12 +342,23 @@ def main() -> int:
                     page.wait_for_timeout(100)
                 wait_shot(page, 300)
 
-                # Move onto a curve, then stop so name / speed / gap stay readable.
-                hx = box["x"] + box["width"] * 0.52
-                hy = box["y"] + box["height"] * 0.34
+                # Land on a curve, hold briefly, then nudge up onto the leader (+0.0 s).
+                hx, hy = hover_on_series(page, box)
                 cursor_to(page, hx, hy, steps=10)
-                page.mouse.move(hx, hy)
-                wait_shot(page, 3200)
+                place_cursor(page, hx, hy)
+                page.wait_for_timeout(100)
+                snapped = hit_dot_client(page)
+                if snapped:
+                    hx, hy = snapped
+                    place_cursor(page, hx, hy)
+                print(f"hover tip={tip_lines(page)!r} at {[round(hx), round(hy)]}", file=sys.stderr)
+                wait_shot(page, 1600)
+
+                lx, ly = move_to_leader(page, hx, hy, box)
+                cursor_to(page, lx, ly, steps=8)
+                place_cursor(page, lx, ly)
+                print(f"leader tip={tip_lines(page)!r} at {[round(lx), round(ly)]}", file=sys.stderr)
+                wait_shot(page, 4200)
 
             shot(page, copies=8)
             browser.close()
