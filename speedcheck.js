@@ -23,12 +23,17 @@ const MAP_BASES = {
 
 let rides = [];
 let mapView = null;
-let mapBase = "topo";
+let mapBase = "hybrid";
 let plotView = null;
 const slowExports = new Map();
 let drawMode = null;
 let mapApi = null;
 const gates = { start: null, end: null };
+
+document.fonts.load('400 4.6em "Tower of Silence"').then(() => {
+  const title = document.querySelector("h1");
+  if (title) title.classList.add("fonts-ready");
+});
 
 document.getElementById("pick").addEventListener("click", () => {
   document.getElementById("files").click();
@@ -63,7 +68,7 @@ gradeInput.addEventListener("input", () => {
 for (const el of document.querySelectorAll("#window, #grade, #speed")) {
   el.addEventListener("input", draw);
 }
-for (const el of document.querySelectorAll("#speed-side, #grade-side, #grade-dir")) {
+for (const el of document.querySelectorAll("#speed-side, #grade-side, #grade-dir, #plot-y")) {
   el.addEventListener("change", draw);
 }
 for (const el of document.querySelectorAll('input[name="cutside"]')) {
@@ -184,7 +189,6 @@ function rideSeries(ride, width, gradePct, speedKmh, above, gradeAbove, uphill) 
         mapRuns.push(current.map((p) => ({
           lat: p.lat, lon: p.lon, dist: p.dist, ele: p.ele, time: p.time
         })));
-        for (const p of current) p.slow = true;
       }
       current = [];
     };
@@ -213,12 +217,16 @@ function rideSeries(ride, width, gradePct, speedKmh, above, gradeAbove, uphill) 
       const speed = (seg.dist1 - startDist) / dt * 3.6;
       const runHoriz = seg.horiz1 - start.horiz;
       const hasZ = start.ele != null && seg.ele1 != null;
+      let gradePct = null;
       let keep = above ? speed > speedKmh : speed < speedKmh;
-      if (hasZ) {
+      if (hasZ && runHoriz > 0) {
         const climb = (seg.ele1 - start.ele) / runHoriz;
         const directed = uphill ? climb : -climb;
+        gradePct = directed * 100;
         const gradeOk = gradeAbove ? directed > gradeMin : directed < gradeMin;
-        keep = runHoriz > 0 && keep && gradeOk;
+        keep = keep && gradeOk;
+      } else if (hasZ) {
+        keep = false;
       }
       const sample = {
         y: speed,
@@ -228,7 +236,7 @@ function rideSeries(ride, width, gradePct, speedKmh, above, gradeAbove, uphill) 
         ele: seg.ele1,
         t: seg.t1,
         time: new Date(seg.t1).toISOString(),
-        slow: false
+        grade: gradePct
       };
       pts.push(sample);
       if (keep) current.push(sample);
@@ -248,6 +256,63 @@ function limits() {
     gradeAbove: document.getElementById("grade-side").value === "above",
     uphill: document.getElementById("grade-dir").value === "up"
   };
+}
+
+/** Same predicate as rideSeries keep, using tip speed (km/h) + directed grade (%). */
+function passesCheck(speed, grade) {
+  const lim = limits();
+  if (!Number.isFinite(speed)) return false;
+  let keep = lim.above ? speed > lim.speed : speed < lim.speed;
+  if (Number.isFinite(grade)) {
+    keep = keep && (lim.gradeAbove ? grade > lim.grade : grade < lim.grade);
+  }
+  return keep;
+}
+
+function tipSpeed(p) {
+  return Number.isFinite(p.speed) ? p.speed : p.y;
+}
+
+/**
+ * Mark stroke where the tip would pass — same sampleAtX + passesCheck as hover.
+ * Walks mean-path x densely so tip and ink share one predicate.
+ */
+function markPathData(pts, t0, xScale, yScale) {
+  const list = finitePts(pts);
+  if (!list.length) return "";
+  const x0 = list[0].x;
+  const x1 = list[list.length - 1].x;
+  if (!(x1 > x0)) {
+    const p = sampleAtX(list, x0, t0);
+    if (!p || !passesCheck(tipSpeed(p), p.grade) || !Number.isFinite(p.y)) return "";
+    const px = xScale(p.x);
+    const py = yScale(p.y);
+    return "M" + (px - 1.5).toFixed(2) + " " + py.toFixed(2) + " L" + (px + 1.5).toFixed(2) + " " + py.toFixed(2) + " ";
+  }
+  let step = stepMedian(list);
+  if (!(step > 0)) step = (x1 - x0) / 200;
+  step = Math.min(Math.max(step / 4, 0.05), Math.max((x1 - x0) / 1500, 0.05));
+  let d = "";
+  let pen = false;
+  for (let x = x0; ; x = x >= x1 ? x1 + 1 : Math.min(x + step, x1)) {
+    if (x > x1) break;
+    const p = sampleAtX(list, x, t0);
+    if (!p || !Number.isFinite(p.y) || !passesCheck(tipSpeed(p), p.grade)) {
+      pen = false;
+      continue;
+    }
+    const px = xScale(p.x);
+    const py = yScale(p.y);
+    if (!pen) {
+      d += "M" + px.toFixed(2) + " " + py.toFixed(2) + " ";
+      d += "L" + (px + 0.01).toFixed(2) + " " + py.toFixed(2) + " ";
+    } else {
+      d += "L" + px.toFixed(2) + " " + py.toFixed(2) + " ";
+    }
+    pen = true;
+    if (x >= x1) break;
+  }
+  return d;
 }
 
 function referenceOf(shown) {
@@ -500,13 +565,25 @@ function projectSpeedPts(speedPts, mean, t0, endHit) {
     const hit = projectForward(mean.pts, qx, qy, minS);
     if (!hit) continue;
     minS = hit.s;
-    out.push({ x: hit.s, y: p.y, t: p.t, slow: !!p.slow });
+    out.push({
+      x: hit.s,
+      y: p.y,
+      speed: p.y,
+      t: p.t,
+      grade: Number.isFinite(p.grade) ? p.grade : null
+    });
   }
   if (!out.length) return out;
   if (out[0].x > 1e-6 && Number.isFinite(t0)) {
     // First real sample is after the gate; hold that speed — do not extrapolate
     // backwards (rising early speed would invent negative values).
-    out.unshift({ x: 0, y: out[0].y, t: t0, slow: false });
+    out.unshift({
+      x: 0,
+      y: out[0].y,
+      speed: out[0].speed,
+      t: t0,
+      grade: out[0].grade
+    });
   }
   if (endHit && Number.isFinite(endHit.lat) && Number.isFinite(endHit.lon)) {
     const [qx, qy] = frame.xy(endHit.lat, endHit.lon);
@@ -516,8 +593,9 @@ function projectSpeedPts(speedPts, mean, t0, endHit) {
       out.push({
         x: hit.s,
         y: last ? last.y : 0,
+        speed: last ? last.speed : 0,
         t: Number.isFinite(endHit.t) ? endHit.t : (last ? last.t : t0),
-        slow: false
+        grade: last ? last.grade : null
       });
     }
   }
@@ -612,13 +690,6 @@ function syncLineButtons() {
   if (map) map.style.cursor = drawMode ? "crosshair" : "";
 }
 
-function fromStart(pts, start) {
-  return pts.map((p) => {
-    if (!p || !Number.isFinite(p.dist)) return null;
-    return { x: p.dist - start, y: p.y, slow: p.slow, t: p.t };
-  });
-}
-
 function finitePts(pts) {
   return pts.filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y));
 }
@@ -647,26 +718,37 @@ function lerp(a, b, u) {
 function sampleAtX(pts, x, t0) {
   const list = finitePts(pts);
   if (!list.length) return null;
+  const withExtra = (base, a, b, u) => {
+    const speedA = Number.isFinite(a.speed) ? a.speed : a.y;
+    const speedB = Number.isFinite(b.speed) ? b.speed : b.y;
+    if (Number.isFinite(speedA) && Number.isFinite(speedB)) base.speed = lerp(speedA, speedB, u);
+    else if (Number.isFinite(speedA)) base.speed = speedA;
+    else if (Number.isFinite(speedB)) base.speed = speedB;
+    if (Number.isFinite(a.grade) && Number.isFinite(b.grade)) base.grade = lerp(a.grade, b.grade, u);
+    else if (Number.isFinite(a.grade)) base.grade = a.grade;
+    else if (Number.isFinite(b.grade)) base.grade = b.grade;
+    else base.grade = null;
+    return base;
+  };
   if (x <= list[0].x) {
     const p = list[0];
     const u = p.x > 0 ? Math.max(0, Math.min(1, x / p.x)) : 0;
     const t = Number.isFinite(t0) && Number.isFinite(p.t) ? lerp(t0, p.t, u) : p.t;
-    return { x, y: p.y, t, slow: !!p.slow };
+    return withExtra({ x, y: p.y, t }, p, p, 0);
   }
   const last = list[list.length - 1];
-  if (x >= last.x) return { x: last.x, y: last.y, t: last.t, slow: !!last.slow };
+  if (x >= last.x) return withExtra({ x: last.x, y: last.y, t: last.t }, last, last, 0);
   for (let i = 1; i < list.length; i++) {
     const a = list[i - 1];
     const b = list[i];
     if (x > b.x) continue;
     const span = b.x - a.x;
     const u = span > 0 ? (x - a.x) / span : 0;
-    return {
+    return withExtra({
       x,
       y: lerp(a.y, b.y, u),
-      t: Number.isFinite(a.t) && Number.isFinite(b.t) ? lerp(a.t, b.t, u) : a.t,
-      slow: u < 0.5 ? !!a.slow : !!b.slow
-    };
+      t: Number.isFinite(a.t) && Number.isFinite(b.t) ? lerp(a.t, b.t, u) : a.t
+    }, a, b, u);
   }
   return null;
 }
@@ -683,19 +765,36 @@ function densifySeries(seriesList) {
     if (!list.length) continue;
     const end = list[list.length - 1].x;
     if (!(end > 0)) {
-      const p0 = sampleAtX(s.pts, 0, s.t0);
-      s.pts = p0 ? [p0] : [];
+      const p0 = { ...list[0] };
+      if (!Number.isFinite(p0.speed)) p0.speed = p0.y;
+      s.pts = [p0];
       continue;
     }
-    const out = [];
+    // Keep native sample x (real window speeds) AND fill a shared grid —
+    // a pure grid alone lerps away under-threshold vertices tip still needs.
+    const native = new Map();
+    for (const p of list) native.set(p.x, p);
+    const xs = new Set([0, end]);
     const n = Math.floor(end / delta);
-    for (let i = 0; i <= n; i++) {
-      const p = sampleAtX(s.pts, i * delta, s.t0);
-      if (p) out.push(p);
-    }
-    if (!out.length || Math.abs(out[out.length - 1].x - end) > delta * 1e-6) {
-      const p = sampleAtX(s.pts, end, s.t0);
-      if (p) out.push({ ...p, x: end });
+    for (let i = 0; i <= n; i++) xs.add(i * delta);
+    for (const p of list) xs.add(p.x);
+    const sorted = [...xs].sort((a, b) => a - b);
+    const out = [];
+    let prevX = -Infinity;
+    for (const x of sorted) {
+      if (x - prevX < delta * 1e-9 && out.length) continue;
+      prevX = x;
+      let p;
+      if (native.has(x)) {
+        p = { ...native.get(x), x };
+        if (!Number.isFinite(p.speed)) p.speed = p.y;
+      } else {
+        p = sampleAtX(list, x, s.t0);
+        if (!p) continue;
+        if (!Number.isFinite(p.speed)) p.speed = p.y;
+        p.x = x;
+      }
+      out.push(p);
     }
     s.pts = out;
   }
@@ -724,9 +823,21 @@ function formatDistance(m) {
 }
 
 function formatSpeed(kmh) {
-  const a = Math.abs(kmh);
-  if (a >= 10) return formatNumber(kmh, 1);
   return formatNumber(kmh, 0.1);
+}
+
+function formatElapsed(ms) {
+  const s = Math.max(0, ms) / 1000;
+  if (s < 60) return s.toFixed(1) + " s";
+  const m = Math.floor(s / 60);
+  const rem = s - m * 60;
+  return m + ":" + rem.toFixed(1).padStart(4, "0");
+}
+
+function formatGrade(pct) {
+  if (!Number.isFinite(pct)) return "grade —";
+  const dir = document.getElementById("grade-dir").value === "up" ? "up" : "down";
+  return formatNumber(pct, 0.1) + "% " + dir;
 }
 
 function formatGap(ms) {
@@ -735,6 +846,10 @@ function formatGap(ms) {
   const m = Math.floor(s / 60);
   const rem = s - m * 60;
   return "+" + m + ":" + String(Math.floor(rem)).padStart(2, "0");
+}
+
+function plotYMode() {
+  return document.getElementById("plot-y").value === "time" ? "time" : "speed";
 }
 
 function setTipLines(tip, x, y, lines, fill) {
@@ -766,11 +881,28 @@ function drawPanel(series, mapTracks, axis, origin) {
   const pad = { l: 78, r: 16, t: 16, b: 44 };
   const plotW = W - pad.l - pad.r;
   const plotH = H - pad.t - pad.b;
+  const yMode = plotYMode();
+  const plotSeries = series.map((s) => ({
+    name: s.name,
+    color: s.color,
+    t0: s.t0,
+    pts: finitePts(s.pts).map((p) => {
+      const speed = Number.isFinite(p.speed) ? p.speed : p.y;
+      const elapsedSec = Number.isFinite(s.t0) && Number.isFinite(p.t) ? (p.t - s.t0) / 1000 : NaN;
+      return {
+        x: p.x,
+        y: yMode === "time" ? elapsedSec : speed,
+        speed,
+        t: p.t,
+        grade: p.grade
+      };
+    })
+  }));
   let xMax = -Infinity;
   let yMin = Infinity;
   let yMax = -Infinity;
-  for (const s of series) {
-    for (const p of finitePts(s.pts)) {
+  for (const s of plotSeries) {
+    for (const p of s.pts) {
       if (p.x > xMax) xMax = p.x;
       if (p.y < yMin) yMin = p.y;
       if (p.y > yMax) yMax = p.y;
@@ -799,12 +931,12 @@ function drawPanel(series, mapTracks, axis, origin) {
   const xScale = (x) => pad.l + (x - xMin) / xSpan * plotW;
   const yScale = (y) => pad.t + (yMax - y) / (yMax - yMin) * plotH;
   const xAt = (px) => xMin + ((px - pad.l) / plotW) * xSpan;
-  const plotKey = [series.map((s) => s.name).join("\n"), xMin, xMax, yMin, yMax].join("\n");
+  const plotKey = [yMode, plotSeries.map((s) => s.name).join("\n"), xMin, xMax, yMin, yMax].join("\n");
   if (!plotView || plotView.key !== plotKey) plotView = null;
 
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", plotView ? `${plotView.x} ${plotView.y} ${plotView.w} ${plotView.h}` : `0 0 ${W} ${H}`);
-  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
   svg.setAttribute("class", "plot");
   svg.setAttribute("role", "img");
 
@@ -833,17 +965,18 @@ function drawPanel(series, mapTracks, axis, origin) {
   svg.appendChild(line(pad.l, pad.t + plotH, pad.l + plotW, pad.t + plotH, "#c8c3b8"));
   svg.appendChild(text(pad.l + plotW / 2, H - 6, "Distance along middle path", "middle", "#b7b2a8"));
   const yMid = pad.t + plotH / 2;
-  const yLabel = text(14, yMid, "Speed (km/h)", "middle", "#b7b2a8");
+  const yLabel = text(14, yMid, yMode === "time" ? "Time (s)" : "Speed (km/h)", "middle", "#b7b2a8");
   yLabel.setAttribute("transform", "rotate(-90 14 " + yMid + ")");
   svg.appendChild(yLabel);
 
-  for (const s of series) {
+  for (const s of plotSeries) {
     addStroke(svg, pathData(s.pts, (p) => (
       Number.isFinite(p.x) && Number.isFinite(p.y) ? [xScale(p.x), yScale(p.y)] : null
-    )), { stroke: s.color, "stroke-width": "1.6" });
-    addStroke(svg, pathData(s.pts, (p) => (
-      p && p.slow && Number.isFinite(p.x) && Number.isFinite(p.y) ? [xScale(p.x), yScale(p.y)] : null
-    )), { stroke: markColor, "stroke-width": "3.2" });
+    )), { stroke: s.color, "stroke-width": "1.35" });
+    addStroke(svg, markPathData(s.pts, s.t0, xScale, yScale), {
+      stroke: markColor,
+      "stroke-width": "2.7"
+    });
   }
 
   const hover = line(0, pad.t, 0, pad.t + plotH, "#f3f0e8");
@@ -989,7 +1122,7 @@ function drawPanel(series, mapTracks, axis, origin) {
     const samples = [];
     let hot = -1;
     let hotDy = Infinity;
-    for (const s of series) {
+    for (const s of plotSeries) {
       if (!Number.isFinite(s.t0)) continue;
       const best = sampleAtX(s.pts, x, s.t0);
       if (!best || !Number.isFinite(best.y) || !Number.isFinite(best.t)) continue;
@@ -1015,11 +1148,24 @@ function drawPanel(series, mapTracks, axis, origin) {
       hitDot.setAttribute("cy", String(ty));
       hitDot.setAttribute("fill", hit.s.color);
       hitDot.setAttribute("visibility", "visible");
-      const lines = [
-        hit.s.name,
-        formatSpeed(hit.best.y) + " km/h",
-        formatGap(hit.elapsed - bestElapsed)
-      ];
+      const speedKmh = tipSpeed(hit.best);
+      const marked = passesCheck(speedKmh, hit.best.grade);
+      const lines = yMode === "time"
+        ? [
+            hit.s.name,
+            formatElapsed(hit.elapsed),
+            formatSpeed(speedKmh) + " km/h",
+            formatGrade(hit.best.grade),
+            marked ? "marked" : "not marked",
+            formatGap(hit.elapsed - bestElapsed)
+          ]
+        : [
+            hit.s.name,
+            formatSpeed(speedKmh) + " km/h",
+            formatGrade(hit.best.grade),
+            marked ? "marked" : "not marked",
+            formatGap(hit.elapsed - bestElapsed)
+          ];
       const tipBlock = (lines.length - 1) * 14;
       let tipY = ty - tipBlock / 2;
       tipY = Math.max(pad.t + 10, Math.min(tipY, pad.t + plotH - 4));
@@ -1276,43 +1422,44 @@ function createMap(tracks, axis) {
     svg.replaceChildren();
     const px = (lon) => mercX(lon) * scale - originX;
     const py = (lat) => mercY(lat) * scale - originY;
-    for (const track of tracks) {
-      for (const seg of track.segs) {
-        if (seg.length < 2) continue;
-        const d = pathData(seg, (p) => [px(p.lon), py(p.lat)]);
-        for (const [stroke, width] of [["#fff", "4.2"], [track.color, "2.2"]]) {
-          addStroke(svg, d, { stroke, "stroke-width": width });
-        }
-      }
-      for (const run of track.mapRuns) {
-        if (run.length < 2) continue;
-        const d = pathData(run, (p) => [px(p.lon), py(p.lat)]);
-        addStroke(svg, d, { stroke: MARK_HALO, "stroke-width": "8" });
-        addStroke(svg, d, { stroke: markColor, "stroke-width": "5" });
-      }
-    }
+    // Mean path under tracks/marks so coloured GPS stays readable on top.
     if (axis.length) {
       const refPts = [{ lat: axis[0].lat0, lon: axis[0].lon0 }];
       for (const seg of axis) refPts.push({ lat: seg.lat1, lon: seg.lon1 });
       const refD = pathData(refPts, (p) => [px(p.lon), py(p.lat)]);
       addStroke(svg, refD, {
         stroke: "#111",
-        "stroke-width": "3.2",
-        "stroke-dasharray": "7 7",
+        "stroke-width": "2.6",
+        "stroke-dasharray": "6 6",
         "stroke-linecap": "butt"
       });
       addStroke(svg, refD, {
         stroke: "#fff",
-        "stroke-width": "3.2",
-        "stroke-dasharray": "7 7",
-        "stroke-dashoffset": "7",
+        "stroke-width": "2.6",
+        "stroke-dasharray": "6 6",
+        "stroke-dashoffset": "6",
         "stroke-linecap": "butt"
       });
+    }
+    for (const track of tracks) {
+      for (const seg of track.segs) {
+        if (seg.length < 2) continue;
+        const d = pathData(seg, (p) => [px(p.lon), py(p.lat)]);
+        for (const [stroke, width] of [["#fff", "3.5"], [track.color, "1.85"]]) {
+          addStroke(svg, d, { stroke, "stroke-width": width });
+        }
+      }
+      for (const run of track.mapRuns) {
+        if (run.length < 2) continue;
+        const d = pathData(run, (p) => [px(p.lon), py(p.lat)]);
+        addStroke(svg, d, { stroke: MARK_HALO, "stroke-width": "6.5" });
+        addStroke(svg, d, { stroke: markColor, "stroke-width": "4" });
+      }
     }
     const strokeGate = (gate, color) => {
       if (!gate) return;
       addStroke(svg, pathData([gate.a, gate.b], (p) => [px(p.lon), py(p.lat)]), {
-        stroke: color, "stroke-width": "3"
+        stroke: color, "stroke-width": "2.5"
       });
     };
     strokeGate(gates.start, START_LINE);
@@ -1392,6 +1539,9 @@ function createMap(tracks, axis) {
 
   paint();
   mapApi = {
+    resize() {
+      paint();
+    },
     fit(track) {
       readSize();
       const next = fitMapView([track], W, H);
@@ -1425,6 +1575,13 @@ function createMap(tracks, axis) {
       view.cx = next.cx;
       view.cy = next.cy;
       paint();
+    },
+    fitFraction(a, b) {
+      if (!axis.length) return false;
+      const end = axis[axis.length - 1].dist1;
+      if (!(end > 0)) return false;
+      this.fitSpan(end * a, end * b);
+      return true;
     }
   };
   return {
@@ -1485,10 +1642,14 @@ function text(x, y, value, anchor, fill) {
   return el;
 }
 
+function displayName(name) {
+  return String(name || "").replace(/\.gpx$/i, "");
+}
+
 function lapLabel(name, lap, count) {
-  const title = name.replace(/\.gpx$/i, "");
+  const title = displayName(name);
   if (count > 1) return title + " Lap " + lap;
-  return name;
+  return title;
 }
 
 function markedRuns(ride) {
@@ -1640,7 +1801,7 @@ function draw() {
     sw.style.background = ride.color;
     const name = document.createElement("span");
     name.className = "name";
-    name.textContent = ride.name;
+    name.textContent = displayName(ride.name);
     label.append(box, sw, name);
     label.dataset.tip = "Check to show this track. Click the name to frame it on the map.";
     label.addEventListener("click", (ev) => {
@@ -1747,6 +1908,23 @@ function setExplainDemo(open) {
     explainDemoBtn.textContent = "Show demo";
   }
 }
+const SAMPLE_GPX = [
+  "gpx_samples/Andi_28_3.gpx",
+  "gpx_samples/Franz_28_4.gpx",
+  "gpx_samples/Kay_Section_28_6.gpx",
+  "gpx_samples/Mischa_Section_28_5.gpx",
+  "gpx_samples/Sepp_28_2.gpx"
+];
+document.getElementById("download-samples").addEventListener("click", () => {
+  for (const path of SAMPLE_GPX) {
+    const a = document.createElement("a");
+    a.href = path;
+    a.download = path.slice(path.lastIndexOf("/") + 1);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+});
 document.getElementById("explain-open").addEventListener("click", () => {
   explainDialog.showModal();
 });
@@ -1770,6 +1948,7 @@ function splitLimits() {
 function setSplit(px) {
   const lim = splitLimits();
   topPane.style.height = Math.max(lim.min, Math.min(lim.max, px)) + "px";
+  if (mapApi) mapApi.resize();
 }
 split.addEventListener("pointerdown", (ev) => {
   if (ev.button !== 0) return;
@@ -1832,5 +2011,8 @@ window.__sc = {
       x: r.left + mercX(lon) * scale - originX,
       y: r.top + mercY(lat) * scale - originY
     };
+  },
+  fitMeanFraction(a, b) {
+    return !!(mapApi && mapApi.fitFraction(a, b));
   }
 };

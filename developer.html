@@ -206,8 +206,8 @@
       <li><strong>Gates</strong> — intersect start/end polylines with the ride axis; pair each start with the next later end → laps. Multi-lap tracks become Lap 1, Lap 2, …</li>
       <li><strong>Section paths</strong> — clip each lap’s geometry start→end into a local XY metre frame.</li>
       <li><strong>Middle path</strong> — Method B: seed closest to mean length, 200 vertices, two average passes, forward-only projection.</li>
-      <li><strong>Remap plot</strong> — project each lap’s speed samples onto mean-path chainage; prepend x = 0 at gate time; densify onto a shared Δ.</li>
-      <li><strong>Render</strong> — SVG speed vs middle-path distance; map with tracks, marks, gates, mean path; hover tip with speed + time behind.</li>
+      <li><strong>Remap plot</strong> — project each lap’s speed samples onto mean-path chainage; prepend x = 0 at gate time; densify = shared Δ grid ∪ native sample x (so real window speeds are not lerped away).</li>
+      <li><strong>Render</strong> — SVG speed vs middle-path distance; plot marks via the same <code>sampleAtX</code> + <code>passesCheck</code> as the hover tip; map with tracks, gate-clipped runs, gates, mean path; tip shows speed, grade, marked/not marked, time behind.</li>
     </ol>
   </article>
 
@@ -257,10 +257,11 @@
         <tr><td><code>meanPathB(..., count, passes)</code></td><td>200, 2</td><td>Resample seed to 200 vertices; two averaging passes.</td></tr>
         <tr><td><code>pickSeedPath</code></td><td>closest to mean length</td><td>Not longest (often noisiest).</td></tr>
         <tr><td><code>projectForward</code> <code>minS</code></td><td>per-path floor</td><td>No backward jumps along a path while building the mean or remapping samples.</td></tr>
-        <tr><td><code>densifySeries</code> Δ</td><td>min median Δx among series</td><td>Shared node step for hover/gap sampling.</td></tr>
+        <tr><td><code>densifySeries</code> Δ</td><td>min median Δx among series</td><td>Shared grid step; output x = {0, Δ, 2Δ, …, end} ∪ every native projected sample x.</td></tr>
+        <tr><td><code>markPathData</code> step</td><td>~median Δx / 4 (clamped)</td><td>Dense walk of mean-path x; paints where tip would pass.</td></tr>
         <tr><td>Chain length</td><td>3D if both ends have ele, else horizontal</td><td><code>hypot(horiz, Δele)</code> in <code>chain</code>.</td></tr>
         <tr><td>Grade run</td><td>horizontal only</td><td><code>climb = Δele / runHoriz</code>; needs <code>runHoriz &gt; 0</code>.</td></tr>
-        <tr><td>Mark run</td><td>≥ 2 points</td><td>Single qualifying sample is not drawn / not exported.</td></tr>
+        <tr><td>Map / export run</td><td>≥ 2 consecutive keeps</td><td>Single qualifying sample is not drawn on the map and not exported. Plot ink can still tick a single tip-pass via <code>markPathData</code>.</td></tr>
         <tr><td>Map tiles</td><td>topo / hybrid</td><td>Tracestrack topo; Google hybrid. Max zoom 22, tile z capped 19.</td></tr>
       </tbody>
     </table>
@@ -330,13 +331,15 @@ for pass in 1..2:
   </details>
 
   <details id="densify" open>
-    <summary>Densify + time behind</summary>
+    <summary>Densify + tip / mark sync + time behind</summary>
     <h3>Densify</h3>
-    <p>After projection, x spacing is irregular. Δ = minimum of each series’ median positive Δx. Resample every series onto <code>0, Δ, 2Δ, …</code> out to that series’ own end (linear interp of speed and time; force include exact end).</p>
+    <p>After projection, x spacing is irregular. Δ = minimum of each series’ median positive Δx. Output nodes = shared grid <code>0, Δ, 2Δ, …, end</code> <strong>union</strong> every native projected sample x. Grid gaps get linear interp of speed/time/grade; native xs keep the real window speeds. A pure grid alone would lerp away under-threshold spikes the tip still reports.</p>
+    <h3>Tip ↔ plot mark</h3>
+    <p>Hover and thick stroke share one predicate: <code>passesCheck(tipSpeed(p), grade)</code> on <code>sampleAtX</code>. <code>markPathData</code> walks mean-path x densely and paints where that check passes — no stored mark flag on plot points. Map/export marks stay the separate ≥2-point consecutive-keep runs from <code>rideSeries</code>.</p>
     <h3>Time behind</h3>
     <pre>elapsed_i(x) = t_i(x) − t_i(start gate)
 gap_i(x)     = elapsed_i(x) − min_j elapsed_j(x)</pre>
-    <p>Hover picks the series whose sample is vertically closest to the cursor, then reports that series’ gap vs the smallest elapsed among all series sampled at that x via <code>sampleAtX</code> (densified grid / linear interp). Leading tip shows <code>+0.0 s</code>.</p>
+    <p>Hover picks the series whose sample is vertically closest to the cursor, then reports that series’ gap vs the smallest elapsed among all series sampled at that x via <code>sampleAtX</code>. Tip also shows grade and <code>marked</code> / <code>not marked</code>. Leading tip shows <code>+0.0 s</code>.</p>
     <p>This is “who reached this place on the middle path first,” not “who first rode N metres on their own GPS.”</p>
   </details>
 
@@ -349,11 +352,11 @@ gap_i(x)     = elapsed_i(x) − min_j elapsed_j(x)</pre>
       <tbody>
         <tr>
           <td>Speed plot</td>
-          <td>One SVG panel: y = window speed (km/h), x = metres along middle path. All gated laps overlaid. Thick red/blue stroke where the per-ride mark flag is true after projection/densify. Axis label: “Distance along middle path”.</td>
+          <td>One SVG panel: y = window speed (km/h) or elapsed time (s), x = metres along middle path. All gated laps overlaid. Thick red/blue stroke from <code>markPathData</code> wherever tip <code>passesCheck</code> is true. Axis label: “Distance along middle path”.</td>
         </tr>
         <tr>
-          <td>Time-behind tip</td>
-          <td>On hover: lap name, speed, <code>+gap</code> vs fastest elapsed at that x. Map cursor follows middle-path chainage.</td>
+          <td>Hover tip</td>
+          <td>Lap name, speed (1 dp km/h), grade, marked/not marked, <code>+gap</code> vs fastest elapsed at that x. Map cursor follows middle-path chainage.</td>
         </tr>
         <tr>
           <td>Map</td>
@@ -423,7 +426,13 @@ gap_i(x)     = elapsed_i(x) − min_j elapsed_j(x)</pre>
     <div class="ps">
       <h3>8. Old densify-only “fix”</h3>
       <p><strong>Problem.</strong> Previously x was <code>dist − section.start</code> on each ride. Forcing a common Δ and x = 0 still left different ends and unequal gap geometry.</p>
-      <p><strong>Solution.</strong> Replaced by Method B projection; densify remains only as the shared sampling step after projection. <code>fromStart</code> in the file is leftover from that era.</p>
+      <p><strong>Solution.</strong> Replaced by Method B projection; densify is only the post-projection sampling step (shared Δ ∪ native sample x).</p>
+    </div>
+
+    <div class="ps">
+      <h3>9. Tip marked but plot ink missing</h3>
+      <p><strong>Problem.</strong> A pure densify grid lerps away under-threshold native vertices; a stored nearest-neighbour mark flag then disagreed with hover, which samples with <code>sampleAtX</code> + the live speed/grade check.</p>
+      <p><strong>Solution.</strong> Keep native projected xs in densify. Drop plot-point mark flags. Paint with <code>markPathData</code> using the same <code>passesCheck</code> as the tip.</p>
     </div>
   </article>
 
@@ -443,7 +452,8 @@ gap_i(x)     = elapsed_i(x) − min_j elapsed_j(x)</pre>
         <tr><td><code>pickSeedPath</code> / <code>meanPathB</code></td><td>Method B middle path</td></tr>
         <tr><td><code>projectForward</code></td><td>Forward-only closest point</td></tr>
         <tr><td><code>projectSpeedPts</code></td><td>Samples → mean-path x</td></tr>
-        <tr><td><code>densifySeries</code> / <code>sampleAtX</code></td><td>Shared grid + hover sampling</td></tr>
+        <tr><td><code>densifySeries</code> / <code>sampleAtX</code></td><td>Grid ∪ native x; hover / mark sampling</td></tr>
+        <tr><td><code>passesCheck</code> / <code>markPathData</code></td><td>Shared tip predicate; plot mark stroke</td></tr>
         <tr><td><code>draw</code> / <code>drawPanel</code> / <code>createMap</code></td><td>Orchestration + SVG + map</td></tr>
         <tr><td><code>buildGpx</code> / <code>fillDownload</code></td><td>Export marked sections</td></tr>
       </tbody>

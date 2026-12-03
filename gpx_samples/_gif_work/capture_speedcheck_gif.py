@@ -1,4 +1,4 @@
-# Desktop demo GIF: pick GPX samples → draw start/end → hover plot.
+# Desktop demo GIF: pick GPX samples → draw start/end → above 40→60 → zoom 2nd half → hover plot.
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(r"c:\GitHub\speedcheck")
 SAMPLES = ROOT / "gpx_samples"
-FRAMES = SAMPLES / "_gif_work" / "frames"
+WORK = SAMPLES / "_gif_work"
+FRAMES = WORK / "frames"
 GIF = ROOT / "demo_gif" / "desktop.gif"
 PORT = 8788
 URL = f"http://127.0.0.1:{PORT}/"
@@ -129,18 +130,38 @@ def click_map_ll(page, lat: float, lon: float) -> None:
     click_xy(page, x, y)
 
 
+def set_select(page, selector: str, value: str) -> None:
+    page.locator(selector).select_option(value)
+    page.locator(selector).dispatch_event("change")
+    page.locator(selector).dispatch_event("input")
+
+
+def set_number(page, selector: str, value: str) -> None:
+    page.locator(selector).fill(value)
+    page.locator(selector).dispatch_event("input")
+    page.locator(selector).dispatch_event("change")
+
+
 def set_speed(page, value: str) -> None:
     click_sel(page, "#speed")
-    page.locator("#speed").fill(value)
-    page.locator("#speed").dispatch_event("input")
-    wait_shot(page, 800)
+    set_number(page, "#speed", value)
+    wait_shot(page, 900)
 
 
-def zoom_map(page, clicks: int = 2) -> None:
-    for _ in range(clicks):
-        click_sel(page, "#map .map-zoom button:text-is('+')")
-        wait_shot(page, 260)
-    wait_shot(page, 450)
+def set_check(page, *, side: str, speed: str, grade: str) -> None:
+    set_select(page, "#speed-side", side)
+    set_number(page, "#speed", speed)
+    set_select(page, "#grade-side", "above")
+    set_select(page, "#grade-dir", "down")
+    set_number(page, "#grade", grade)
+    wait_shot(page, 900)
+
+
+def zoom_mean_second_half(page) -> None:
+    ok = page.evaluate("() => window.__sc.fitMeanFraction(0.5, 1)")
+    if not ok:
+        raise RuntimeError("fitMeanFraction failed")
+    wait_shot(page, 1100)
 
 
 def serve(root: Path, port: int) -> socketserver.TCPServer:
@@ -170,6 +191,12 @@ def clear_from(start: int) -> None:
             continue
         if idx >= start:
             path.unlink()
+
+
+def delete_frames() -> None:
+    if FRAMES.exists():
+        shutil.rmtree(FRAMES)
+        print("deleted", FRAMES, file=sys.stderr)
 
 
 def hit_dot_client(page) -> tuple[float, float] | None:
@@ -272,6 +299,7 @@ def main() -> int:
         print(f"resume from {resume:04d} (setup silent, then record)", file=sys.stderr)
 
     httpd = serve(ROOT, PORT)
+    status = 1
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -284,7 +312,9 @@ def main() -> int:
             page.evaluate(CURSOR)
             wait_shot(page, 500)
 
-            # Show the Choose GPX control, then attach files (native dialog is not visible in headless).
+            # above 40 km/h, grade 0% downhill — leave grade alone after this.
+            set_check(page, side="above", speed="40", grade="0")
+
             click_sel(page, "#pick")
             wait_shot(page, 350)
             page.set_input_files("#files", [str(f) for f in GPX_FILES])
@@ -313,16 +343,11 @@ def main() -> int:
             page.wait_for_selector("#panels .plot", timeout=20000)
             wait_shot(page, 1000)
 
-            # Speed 5 (default) → 10 → zoom → 20 → zoom → back to 5.
-            wait_shot(page, 600)
-            set_speed(page, "10")
-            zoom_map(page, 2)
-            set_speed(page, "20")
-            zoom_map(page, 2)
-            set_speed(page, "5")
+            # One speed bump, then zoom map onto the second half of the mean path.
+            set_speed(page, "60")
+            zoom_mean_second_half(page)
             wait_shot(page, 700)
 
-            # From here: plot zoom + hover (resume recording if requested).
             if resume is not None:
                 recording = True
                 n = resume
@@ -342,7 +367,6 @@ def main() -> int:
                     page.wait_for_timeout(100)
                 wait_shot(page, 300)
 
-                # Land on a curve, hold briefly, then nudge up onto the leader (+0.0 s).
                 hx, hy = hover_on_series(page, box)
                 cursor_to(page, hx, hy, steps=10)
                 place_cursor(page, hx, hy)
@@ -362,20 +386,24 @@ def main() -> int:
 
             shot(page, copies=8)
             browser.close()
+
+        print(f"frames={n}", file=sys.stderr)
+        if n < 10:
+            print("too few frames", file=sys.stderr)
+            return 1
+
+        GIF.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.check_call(
+            ["magick", "-delay", "12", "-loop", "0", "*.png", "-resize", "960x", "-layers", "optimize", str(GIF)],
+            cwd=str(FRAMES),
+        )
+        print(GIF, GIF.stat().st_size)
+        status = 0
     finally:
         httpd.shutdown()
+        delete_frames()
 
-    print(f"frames={n}", file=sys.stderr)
-    if n < 10:
-        print("too few frames", file=sys.stderr)
-        return 1
-
-    subprocess.check_call(
-        ["magick", "-delay", "12", "-loop", "0", "*.png", "-resize", "960x", "-layers", "optimize", str(GIF)],
-        cwd=str(FRAMES),
-    )
-    print(GIF, GIF.stat().st_size)
-    return 0
+    return status
 
 
 if __name__ == "__main__":

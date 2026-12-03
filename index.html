@@ -7,6 +7,7 @@
 <link rel="icon" href="favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
+<link rel="preload" href="Tower-of-Silence-Semi-Italic.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="speedcheck.css">
 </head>
 <body>
@@ -30,6 +31,7 @@
         <legend>Section</legend>
         <button id="draw-start" type="button" data-tip="Click two points across the tracks. A lap starts where this line crosses a track. Draw it again and the plot is replaced.">Draw start line</button>
         <button id="draw-end" type="button" data-tip="A lap ends at the next crossing of this line after the start. Works also when same track laps over same trail again. A track that doesn't cross start/end line stays out of the plot.">Draw end line</button>
+        <label data-tip="Y axis of the plot. Speed is the window speed. Time is elapsed seconds from the start gate along the middle path."><span>Y axis</span><select id="plot-y"><option value="speed" selected>speed</option><option value="time">time</option></select></label>
       </fieldset>
       <fieldset class="tracks box">
         <legend>GPX</legend>
@@ -46,7 +48,7 @@
         <legend>How this works</legend>
         <p>Find the slow/fast sections of in a GPX-Track. Load another GPX when you want to compare passes of the same trail.</p>
         <p>Draw a start line and an end line across the tracks and a plot with speed curves for your tracks will show up!</p>
-        <p><button id="explain-open" type="button" class="linkish">Full explanation</button><br><a href="developer.html" target="_blank" rel="noopener">Developer notes</a></p>
+        <p><button id="explain-open" type="button" class="linkish">Full explanation</button><br><a href="developer.html" target="_blank" rel="noopener">Developer notes</a><br><button id="download-samples" type="button" class="linkish">Download Test GPX-Samples</button></p>
       </fieldset>
     </div>
   </div>
