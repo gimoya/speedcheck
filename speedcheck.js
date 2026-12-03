@@ -804,6 +804,7 @@ function drawPanel(series, mapTracks, axis, origin) {
 
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", plotView ? `${plotView.x} ${plotView.y} ${plotView.w} ${plotView.h}` : `0 0 ${W} ${H}`);
+  svg.setAttribute("preserveAspectRatio", "none");
   svg.setAttribute("class", "plot");
   svg.setAttribute("role", "img");
 
@@ -1724,6 +1725,39 @@ document.getElementById("ui-toggle").addEventListener("click", () => {
 document.getElementById("download").addEventListener("click", openDownload);
 document.getElementById("download-close").addEventListener("click", () => {
   document.getElementById("download-dialog").close();
+});
+
+const explainDialog = document.getElementById("explain-dialog");
+const explainCopy = document.getElementById("explain");
+const explainDemoFrame = document.getElementById("explain-demo-frame");
+const explainDemoImg = document.getElementById("explain-demo-img");
+const explainDemoBtn = document.getElementById("explain-demo");
+const DEMO_GIF = "demo_gif/desktop.gif";
+function setExplainDemo(open) {
+  explainCopy.hidden = open;
+  if (open) {
+    explainDemoImg.src = DEMO_GIF + "?t=" + Date.now();
+    explainDemoFrame.hidden = false;
+    explainDemoFrame.classList.remove("hidden");
+    explainDemoBtn.textContent = "Hide demo";
+  } else {
+    explainDemoFrame.hidden = true;
+    explainDemoFrame.classList.add("hidden");
+    explainDemoImg.removeAttribute("src");
+    explainDemoBtn.textContent = "Show demo";
+  }
+}
+document.getElementById("explain-open").addEventListener("click", () => {
+  explainDialog.showModal();
+});
+document.getElementById("explain-close").addEventListener("click", () => {
+  explainDialog.close();
+});
+explainDialog.addEventListener("close", () => {
+  setExplainDemo(false);
+});
+explainDemoBtn.addEventListener("click", () => {
+  setExplainDemo(explainDemoFrame.hidden);
 });
 
 const split = document.getElementById("split");

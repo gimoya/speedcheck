@@ -11,47 +11,47 @@
 </head>
 <body>
 <div class="top">
-<div class="ui">
-<header>
-  <h1>
-    <span class="spot" aria-hidden="true"><span class="spot-word">speedcheck</span><span class="spot-mark"></span></span>
-    <span class="face">speedcheck<img src="radar.svg" alt=""></span>
-  </h1>
-  <div id="errors"></div>
-</header>
-<div class="work">
-  <div class="controls">
-    <fieldset class="check">
-      <legend>Check</legend>
-      <label data-tip="Slow/fast sections are found when the window speed is under this, or over it when Above is selected. Red marks slow sections. Blue marks fast sections. A mark needs at least two points."><span>Speed</span><select id="speed-side"><option value="below" selected>below</option><option value="above">above</option></select><input id="speed" type="number" min="0" step="1" value="5"><span>km/h</span></label>
-      <label data-tip="Slow/fast sections are only found when the window slope passes this percent. Above keeps the chosen direction steeper than it. Uphill above cuts off anything flatter, so the speed mark stays on the climbs. Below keeps that slope under the percent, flat and the other direction included. Only applied when both ends have elevation. With no elevation the grade test is skipped and only speed decides."><span>Grade</span><select id="grade-side"><option value="above" selected>above</option><option value="below">below</option></select><select id="grade-dir"><option value="down" selected>downhill</option><option value="up">uphill</option></select><input id="grade" type="number" min="0" step="1" value="5"><span>%</span></label>
-      <label data-tip="Window length used for speed and grade. Speed is that distance divided by the time across it. Grade is one straight drop from the start of the window to the end, so small elevation kinks do not count. A longer window smooths the curve."><span>Window</span><input id="window" type="number" min="1" step="1" value="30"><span>m</span></label>
-    </fieldset>
-    <fieldset>
-      <legend>Section</legend>
-      <button id="draw-start" type="button" data-tip="Click two points across the tracks. A lap starts where this line crosses a track. Draw it again and the plot is replaced.">Draw start line</button>
-      <button id="draw-end" type="button" data-tip="A lap ends at the next crossing of this line after the start. Works also when same track laps over same trail again. A track that doesn't cross start/end line stays out of the plot.">Draw end line</button>
-    </fieldset>
+  <div class="ui box">
+    <header>
+      <h1>
+        <span class="spot" aria-hidden="true"><span class="spot-word">speedcheck</span><span class="spot-mark"></span></span>
+        <span class="face">speedcheck<img src="radar.svg" alt=""></span>
+      </h1>
+      <div id="errors"></div>
+    </header>
+    <div class="work">
+      <fieldset class="check box">
+        <legend>Check</legend>
+        <label data-tip="Slow/fast sections are found when the window speed is under this, or over it when Above is selected. Red marks slow sections. Blue marks fast sections. A mark needs at least two points."><span>Speed</span><select id="speed-side"><option value="below" selected>below</option><option value="above">above</option></select><input id="speed" type="number" min="0" step="1" value="5"><span>km/h</span></label>
+        <label data-tip="Slow/fast sections are only found when the window slope passes this percent. Above keeps the chosen direction steeper than it. Uphill above cuts off anything flatter, so the speed mark stays on the climbs. Below keeps that slope under the percent, flat and the other direction included. Only applied when both ends have elevation. With no elevation the grade test is skipped and only speed decides."><span>Grade</span><select id="grade-side"><option value="above" selected>above</option><option value="below">below</option></select><select id="grade-dir"><option value="down" selected>downhill</option><option value="up">uphill</option></select><input id="grade" type="number" min="0" step="1" value="5"><span>%</span></label>
+        <label data-tip="Window length used for speed and grade. Speed is that distance divided by the time across it. Grade is one straight drop from the start of the window to the end, so small elevation kinks do not count. A longer window smooths the curve."><span>Window</span><input id="window" type="number" min="1" step="1" value="30"><span>m</span></label>
+      </fieldset>
+      <fieldset class="section box">
+        <legend>Section</legend>
+        <button id="draw-start" type="button" data-tip="Click two points across the tracks. A lap starts where this line crosses a track. Draw it again and the plot is replaced.">Draw start line</button>
+        <button id="draw-end" type="button" data-tip="A lap ends at the next crossing of this line after the start. Works also when same track laps over same trail again. A track that doesn't cross start/end line stays out of the plot.">Draw end line</button>
+      </fieldset>
+      <fieldset class="tracks box">
+        <legend>GPX</legend>
+        <div class="row">
+          <button id="pick" type="button" data-tip="Load one or more GPX files. Every point needs a time. Elevation is optional. The file needs a GPX namespace. More files compare passes of the same trail.">Choose GPX files</button>
+          <input id="files" type="file" accept=".gpx,application/gpx+xml" multiple hidden>
+        </div>
+        <div class="row" data-tip="Opens the laps that have slow/fast sections. Pick one and that lap is written as GPX. Stays off when nothing qualifies. A file with several laps is listed as Lap 1, Lap 2, and so on.">
+          <button id="download" type="button" disabled>Download Sections (gpx)</button>
+        </div>
+        <div id="legend"></div>
+      </fieldset>
+      <fieldset class="hint box">
+        <legend>How this works</legend>
+        <p>Find the slow/fast sections of in a GPX-Track. Load another GPX when you want to compare passes of the same trail.</p>
+        <p>Draw a start line and an end line across the tracks and a plot with speed curves for your tracks will show up!</p>
+        <p><button id="explain-open" type="button" class="linkish">Full explanation</button><br><a href="developer.html" target="_blank" rel="noopener">Developer notes</a></p>
+      </fieldset>
+    </div>
   </div>
-  <fieldset class="tracks">
-    <legend>GPX</legend>
-    <div class="row">
-      <button id="pick" type="button" data-tip="Load one or more GPX files. Every point needs a time. Elevation is optional. The file needs a GPX namespace. More files compare passes of the same trail.">Choose GPX files</button>
-      <input id="files" type="file" accept=".gpx,application/gpx+xml" multiple hidden>
-    </div>
-    <div class="row" data-tip="Opens the laps that have slow/fast sections. Pick one and that lap is written as GPX. Stays off when nothing qualifies. A file with several laps is listed as Lap 1, Lap 2, and so on.">
-      <button id="download" type="button" disabled>Download Sections (gpx)</button>
-    </div>
-    <div id="legend"></div>
-  </fieldset>
-</div>
-<details class="hint">
-  <summary>How this works</summary>
-  <p>Find the slow/fast sections of a ride. Load another GPX when you want to compare passes of the same trail. Draw a start line and an end line across the tracks. A track is plotted only where the start line crosses it and the end line crosses it further along. Each later pair is another lap, named Lap 1, Lap 2, and so on. Draw either line again and the plot is replaced. Distance on the plot is along a middle path built from the crossed tracks (not each ride’s own GPS length), so time behind is at the same place in the corridor. The window straightens the grade: the drop is one straight line over that length, so the small kinks in the elevation do not count. Red marks where the speed is under the limit. Blue marks where it is over the limit when Above is selected. When the track has elevation, the slope also has to pass the grade. Above keeps a downhill drop or an uphill climb steeper than the percent. Below keeps that slope under the percent. Uphill above is how a speed check stays on the climbs and cuts off anything flatter. That mark is drawn on every loaded track. Download Sections (gpx) opens a list of the laps that have slow/fast sections. Pick one and that lap is written. <a href="explain.html" target="_blank" rel="noopener">Full explanation</a>. <a href="developer.html" target="_blank" rel="noopener">Developer notes</a>.</p>
-</details>
-</div>
-<div id="map"></div>
-<button id="ui-toggle" type="button" data-tip="Hide the controls so the map and the plot use the width. Click again to bring them back.">Hide UI</button>
+  <div id="map" class="box"></div>
+  <button id="ui-toggle" type="button" data-tip="Hide the controls so the map and the plot use the width. Click again to bring them back.">Hide UI</button>
 </div>
 <div id="split" data-tip="Drag up or down. Each side stays at least a quarter of the window."></div>
 <div id="panels"></div>
@@ -60,6 +60,39 @@
   <div id="download-track"></div>
   <div class="row close-row">
     <button id="download-close" type="button">Close</button>
+  </div>
+</dialog>
+<dialog id="explain-dialog">
+  <div class="explain-head">
+    <h2>How this works</h2>
+    <button id="explain-close" type="button" aria-label="Close">Close</button>
+  </div>
+  <div class="explain-body">
+    <article id="explain">
+      <section>
+        <h3>Purpose</h3>
+        <p>Find the slow/fast sections of a ride. Load a second GPX, or more, when you want to compare passes of the same trail.</p>
+      </section>
+      <section>
+        <h3>Usage</h3>
+        <p>Load one or more GPX files. Every track point needs a time. Elevation is optional and will be used for grade determination.</p>
+
+        <p>On the map, draw a start line and an end line across the tracks. The plot starts then, and it contains only the part of a track between a start crossing and the next end crossing. A track that laps the same section is cut at start and end line again and will be names Lap 1, Lap 2, and so on. A track that misses start or end line is left out. Draw either line again to replace, and it will redraw the plot.</p>
+
+        <p>So this will let you filter out fast/slow sections in either downhill or uphill scenarios with a steepness that you can set.</p>
+        <p>You can set cut-off grade, cut-off speed and the sliding window size. The sliding window is a length along the ride, in metres. Speed is that window length divided by the time across it. Speed cut-off and 'Below' will mark parts of the curve where that speed is under the limit. 'Above' marks where it is over the limit. Grade is the slope over the same window length. A Downhill grade above keeps only parts of the curve marked with a drop steeper than that grade percentage (and the speed cut-off). Uphill above keeps a climb steeper than the percentage and will cut off anything flatter. Below keeps that slope under the percentage.</p>
+
+        <p>The window straightens the grade: the slope is one straight line from the sliding window start to the end, so the small kinks in the elevation do not count.</p>
+
+        <p>Red marks a slow section on every loaded track. Blue marks a fast section. With elevation it also has to pass the given grade. Download Sections (gpx) opens a list of the laps that have slow/fast sections - pick one and this track data is written to a new gpx file.</p>
+      </section>
+    </article>
+    <div class="explain-demo">
+      <button id="explain-demo" type="button">Show demo</button>
+      <figure id="explain-demo-frame" class="hidden" hidden>
+        <img id="explain-demo-img" alt="speedcheck desktop demo: load GPX, draw gates, hover the plot">
+      </figure>
+    </div>
   </div>
 </dialog>
 <div id="help-tip"></div>

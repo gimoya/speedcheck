@@ -58,38 +58,82 @@
   .top {
     position: relative;
     display: flex;
+    flex-wrap: wrap;
+    align-content: stretch;
+    align-items: stretch;
     flex: 0 0 auto;
     gap: var(--gap);
     padding: var(--gap);
     box-sizing: border-box;
     min-height: 0;
-    overflow: hidden;
+    overflow: auto;
   }
   body.ui-off .top { height: 40%; }
-  .ui {
-    width: 50%;
-    min-width: 0;
+  .box { min-width: 0; box-sizing: border-box; }
+  .ui.box {
+    flex: 1 1 22rem;
     min-height: 0;
     display: flex;
     flex-direction: column;
     gap: var(--gap);
     overflow: auto;
-    box-sizing: border-box;
   }
-  body.ui-off .ui { display: none; }
+  header {
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+  .work {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    align-items: stretch;
+    gap: var(--gap);
+  }
+  .work > .box {
+    flex: 1 1 12rem;
+  }
+  .work > .check.box {
+    flex: 1 1 22rem;
+    min-width: min(100%, 22rem);
+  }
+  .work > .section.box {
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .work > .section.box > button {
+    width: 100%;
+  }
+  .work > .hint.box {
+    flex: 1 1 14rem;
+  }
+  #map.box {
+    flex: 1 1 22rem;
+    position: relative;
+    min-height: clamp(12rem, 36vh, 28rem);
+    margin: 0;
+  }
+  @media (orientation: landscape) and (min-width: 900px) {
+    .ui.box { flex: 1 1 40%; max-width: 50%; }
+    #map.box {
+      flex: 1 1 42%;
+      min-height: 100%;
+    }
+  }
+  body.ui-off .ui.box { display: none; }
+  body.ui-off #map.box {
+    flex: 1 1 100%;
+    min-height: 100%;
+  }
   #ui-toggle {
     position: absolute;
     top: 16px;
     right: 16px;
     z-index: 5;
-  }
-  #map {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
-    min-height: 0;
-    margin: 0;
-    position: relative;
   }
   #split {
     flex: 0 0 6px;
@@ -97,28 +141,25 @@
     background: var(--line);
     touch-action: none;
   }
-  header { flex: 0 0 auto; }
-  .work {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 17.5rem;
-    align-items: stretch;
-    gap: var(--gap);
-    flex: 1 1 auto;
-    min-height: auto;
-  }
-  .controls {
-    display: flex;
-    flex-direction: column;
-    gap: var(--gap);
-  }
   fieldset.tracks { padding: 0; }
   fieldset.tracks > legend { margin-left: 10px; }
   .tracks {
     min-width: 0;
-    align-self: start;
     overflow: hidden;
     display: flex;
     flex-direction: column;
+  }
+  @media (orientation: portrait) {
+    .ui.box { flex: 1 1 100%; max-width: none; }
+    #map.box {
+      flex: 1 1 100%;
+      order: -1;
+      min-height: clamp(10rem, 32vh, 22rem);
+    }
+  }
+  @media (max-width: 720px) {
+    h1 { font-size: 2.4em; }
+    .work > .box { flex: 1 1 100%; }
   }
   .tracks .row {
     padding: var(--gap);
@@ -137,6 +178,85 @@
   dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
   dialog p { margin: 0 0 8px; }
   dialog .close-row { margin-top: 8px; justify-content: flex-end; }
+  #explain-dialog {
+    width: 70vw;
+    max-height: min(88vh, 920px);
+    padding: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  #explain-dialog:not([open]) { display: none; }
+  .explain-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap);
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .explain-head h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .explain-body {
+    padding: 12px;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  #explain {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  #explain[hidden] { display: none; }
+  .explain-body h3 {
+    margin: 0 0 6px;
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .explain-body p { margin: 0 0 8px; color: var(--muted); font-size: 13px; line-height: 1.45; }
+  .explain-body p:last-child { margin-bottom: 0; }
+  .explain-demo {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 4px;
+    border-top: 1px solid var(--line);
+  }
+  #explain-demo-frame {
+    margin: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+    background: #0e1014;
+  }
+  #explain-demo-frame.hidden { display: none; }
+  #explain-demo-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    vertical-align: top;
+  }
+  button.linkish {
+    display: inline;
+    height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--text);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
   #download-track {
     max-height: 16rem;
     overflow: auto;
@@ -239,14 +359,13 @@
   }
   #help-tip.on { display: block; }
   .row { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: center; margin: 0; }
-  fieldset { padding: var(--gap) 10px; }
-  .controls fieldset {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 12px;
+  fieldset {
+    padding: var(--gap) 10px;
+    min-width: 0;
+    min-inline-size: 0;
+    max-width: 100%;
   }
-  .controls fieldset.check {
+  fieldset.check {
     display: grid;
     grid-template-columns: max-content max-content max-content 5.5em max-content;
     align-items: center;
@@ -254,35 +373,39 @@
     column-gap: 6px;
     row-gap: 6px;
   }
-  .controls fieldset.check > label {
+  fieldset.check > label {
     display: grid;
     grid-template-columns: subgrid;
     grid-column: 1 / -1;
     align-items: center;
+    min-width: 0;
   }
-  .controls fieldset.check > label > span:first-child { grid-column: 1; }
-  .controls fieldset.check > label > span:last-child { grid-column: 5; }
-  .controls fieldset.check #speed-side,
-  .controls fieldset.check #grade-side { grid-column: 2; }
-  .controls fieldset.check #grade-dir { grid-column: 3; }
-  .controls fieldset.check #speed,
-  .controls fieldset.check #grade,
-  .controls fieldset.check #window { grid-column: 4; }
-  .controls fieldset.check select,
-  .controls fieldset.check input[type="number"] { width: 100%; }
+  fieldset.check > label > span:first-child { grid-column: 1; }
+  fieldset.check > label > span:last-child { grid-column: 5; }
+  fieldset.check #speed-side,
+  fieldset.check #grade-side { grid-column: 2; }
+  fieldset.check #grade-dir { grid-column: 3; }
+  fieldset.check #speed,
+  fieldset.check #grade,
+  fieldset.check #window { grid-column: 4; }
+  fieldset.check select,
+  fieldset.check input[type="number"] {
+    width: auto;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  fieldset.check input[type="number"] { width: 5.5em; }
   legend { padding: 0 4px; font-size: 12px; color: var(--muted); }
   label { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
   label.off { color: var(--muted); }
-  .hint {
-    flex: 0 0 auto;
+  fieldset.hint {
     color: var(--muted);
     font-size: 12px;
-    margin: 0;
     background: var(--bg);
   }
-  .hint summary { cursor: pointer; color: var(--text); }
-  .hint p { margin: 4px 0 0; }
-  .hint a { color: var(--text); }
+  fieldset.hint p { margin: 0 0 6px; }
+  fieldset.hint p:last-child { margin-bottom: 0; }
+  fieldset.hint a { color: var(--text); }
   #errors { color: #f0a8a8; font-size: 13px; margin: 0; }
   #legend {
     flex: 0 0 auto;
@@ -312,22 +435,41 @@
   #panels {
     flex: 1 1 auto;
     min-height: 0;
-    overflow: hidden;
+    overflow: auto;
     box-sizing: border-box;
     padding: var(--gap);
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
+    align-content: stretch;
+    gap: var(--gap);
   }
   .panel {
     position: relative;
-    flex: 1;
-    min-height: 0;
+    flex: 1 1 18rem;
+    align-self: stretch;
+    min-width: 0;
+    min-height: clamp(10rem, 28vh, 22rem);
+    height: 100%;
     display: flex;
     flex-direction: column;
     overflow: hidden;
     padding: var(--gap) var(--gap) 4px;
   }
-  .panel .plot { flex: 1; min-height: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  @media (orientation: portrait) {
+    .panel {
+      flex: 1 1 100%;
+      min-height: clamp(12rem, 36vh, 24rem);
+    }
+  }
+  .panel .plot {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+    touch-action: none;
+  }
   .panel .plot.dragging { cursor: grabbing; }
   .empty { flex: 0 0 auto; color: var(--muted); margin: 0; }
   .map-inset {

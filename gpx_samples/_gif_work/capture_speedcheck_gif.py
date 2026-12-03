@@ -15,7 +15,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(r"c:\GitHub\speedcheck")
 SAMPLES = ROOT / "gpx_samples"
 FRAMES = SAMPLES / "_gif_work" / "frames"
-GIF = SAMPLES / "speedcheck-desktop.gif"
+GIF = ROOT / "demo_gif" / "desktop.gif"
 PORT = 8788
 URL = f"http://127.0.0.1:{PORT}/"
 

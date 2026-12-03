@@ -17,6 +17,8 @@
     --gap: 8px;
     --radius: 6px;
     --accent: #5dade2;
+    --ok: #3dd68c;
+    --warn: #e8b84a;
   }
   body {
     margin: 0;
@@ -28,7 +30,7 @@
     background: var(--bg);
   }
   main {
-    max-width: 44rem;
+    max-width: 48rem;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -63,6 +65,7 @@
     margin: 12px 0 4px;
     font-weight: 650;
   }
+  h3:first-child { margin-top: 0; }
   p, li { margin: 0 0 8px; }
   p:last-child, li:last-child { margin-bottom: 0; }
   ul, ol { margin: 0 0 8px; padding-left: 1.25rem; }
@@ -83,6 +86,25 @@
     overflow: auto;
     white-space: pre-wrap;
   }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+    margin: 8px 0 0;
+  }
+  th, td {
+    text-align: left;
+    vertical-align: top;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  th {
+    color: var(--muted);
+    font-weight: 650;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    font-size: 11px;
+  }
   .tag {
     display: inline-block;
     margin-left: 6px;
@@ -100,127 +122,333 @@
     color: #121418;
     background: var(--accent);
   }
+  .tag.ok {
+    color: #121418;
+    background: var(--ok);
+  }
+  .ps {
+    border-left: 3px solid var(--warn);
+    padding-left: 10px;
+    margin: 10px 0 0;
+  }
+  .ps h3 { margin-top: 0; }
   summary { cursor: pointer; font-weight: 650; }
-  details p, details ul, details ol, details pre, details h3 { margin-top: 8px; }
+  details > *:not(summary) { margin-top: 8px; }
+  details p, details ul, details ol, details pre, details h3, details table { margin-top: 8px; }
   nav {
     display: flex;
     flex-wrap: wrap;
     gap: 10px 16px;
     font-size: 13px;
   }
+  .flow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .flow span {
+    background: var(--raise);
+    border-radius: 4px;
+    padding: 3px 8px;
+    color: var(--text);
+  }
+  .flow i {
+    font-style: normal;
+    opacity: 0.55;
+  }
 </style>
 </head>
 <body>
 <main>
   <h1>speedcheck — developer notes</h1>
-  <p class="lede">How multi-track distance and “time behind” are built. User-facing docs stay in <a href="explain.html">explain.html</a>. App: <a href="index.html">index.html</a>.</p>
+  <p class="lede">Full pipeline: task, parameters, methods, outcomes, problems and solutions. User-facing copy lives in the in-app explain dialog. App: <a href="index.html">index.html</a>. Code: <code>speedcheck.js</code>.</p>
   <nav>
-    <a href="#problem">Problem</a>
-    <a href="#shipped">What we ship</a>
-    <a href="#method-a">Method A</a>
-    <a href="#method-b">Method B</a>
-    <a href="#method-c">Method C</a>
-    <a href="#envelope">Envelope</a>
-    <a href="#gaps">Time behind</a>
-    <a href="#densify">Densify</a>
+    <a href="#task">Task</a>
+    <a href="#pipeline">Pipeline</a>
+    <a href="#parameters">Parameters</a>
+    <a href="#methods">Methods</a>
+    <a href="#outcomes">Outcomes</a>
+    <a href="#problems">Problems &amp; solutions</a>
+    <a href="#entry">Code map</a>
   </nav>
 
-  <article id="problem">
-    <h2>Problem</h2>
-    <p>Each GPX has its own path length between the start and end gates. A wider line or GPS wander means more metres. If the plot x-axis is “metres along that ride,” curves start and end at different x, and “time to x metres” is not the same place on the trail.</p>
-    <p>We need a shared ruler: one middle path through the corridor, then every ride’s speed samples get an x by projecting onto that path.</p>
+  <article id="task">
+    <h2>Task</h2>
+    <h3>Product</h3>
+    <p>Local-only GPX viewer: mark slow or fast stretches on one or more rides of the same trail, compare passes on a shared distance axis, export the marked segments as GPX.</p>
+    <h3>Engineering</h3>
+    <p>Once start/end gates exist, every crossed lap must share one geometric ruler so “distance along the plot” and “time behind at x” mean the same place in the corridor — not each ride’s own GPS arc length. Speed/grade marking still runs on each ride’s own chainage; only the multi-lap plot and gap tip remap onto the middle path.</p>
+    <h3>Non-goals</h3>
+    <ul>
+      <li>No server, auth, or track database — files stay in the browser.</li>
+      <li>No automatic gate detection — user draws start/end lines.</li>
+    </ul>
   </article>
 
-  <article id="shipped">
-    <h2>What speedcheck ships</h2>
-    <p><span class="tag on">active</span> <strong>Method B</strong> with seed = section path whose length is closest to the mean length of all start→end sections. Two average passes. Speed samples project onto the mean path (forward-only). Time behind is elapsed from each start crossing to the hovered mean-path x, minus the fastest elapsed among rides that have a sample within 2 m of that x. Series are densified onto a shared step and shared end ≈ mean path length.</p>
-    <p>Code entry points in <code>speedcheck.js</code>: <code>sectionPath</code>, <code>pickSeedPath</code>, <code>meanPathB</code>, <code>projectForward</code>, <code>projectSpeedPts</code>, <code>densifySeries</code>.</p>
+  <article id="pipeline">
+    <h2>End-to-end pipeline</h2>
+    <div class="flow">
+      <span>parseGpx</span><i>→</i>
+      <span>rideSeries</span><i>→</i>
+      <span>sectionsOf</span><i>→</i>
+      <span>sectionPath</span><i>→</i>
+      <span>meanPathB</span><i>→</i>
+      <span>projectSpeedPts</span><i>→</i>
+      <span>densifySeries</span><i>→</i>
+      <span>drawPanel + map</span>
+    </div>
+    <ol>
+      <li><strong>Load</strong> — parse every GPX; require namespace, lat/lon, strictly increasing times; elevation optional.</li>
+      <li><strong>Window scan</strong> — for each track segment, build a 3D chain (horizontal + Δele when both ends have elevation). At every vertex with enough trailing length, take speed over the last <code>window</code> metres and optionally test grade. Keep runs of ≥2 consecutive hits as map marks (red = below, blue = above).</li>
+      <li><strong>Gates</strong> — intersect start/end polylines with the ride axis; pair each start with the next later end → laps. Multi-lap tracks become Lap 1, Lap 2, …</li>
+      <li><strong>Section paths</strong> — clip each lap’s geometry start→end into a local XY metre frame.</li>
+      <li><strong>Middle path</strong> — Method B: seed closest to mean length, 200 vertices, two average passes, forward-only projection.</li>
+      <li><strong>Remap plot</strong> — project each lap’s speed samples onto mean-path chainage; prepend x = 0 at gate time; densify onto a shared Δ.</li>
+      <li><strong>Render</strong> — SVG speed vs middle-path distance; map with tracks, marks, gates, mean path; hover tip with speed + time behind.</li>
+    </ol>
   </article>
 
-  <details id="method-a">
-    <summary>Method A — mean by arc-length fraction <span class="tag">not used</span></summary>
+  <article id="parameters">
+    <h2>Parameters</h2>
+    <h3>UI (Check)</h3>
+    <table>
+      <thead>
+        <tr><th>Control</th><th>Default</th><th>Role</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>Speed</code> side + km/h</td>
+          <td>below / 5</td>
+          <td>Window speed must be &lt; limit (below → red) or &gt; limit (above → blue). Mark colour follows the side.</td>
+        </tr>
+        <tr>
+          <td><code>Grade</code> side + dir + %</td>
+          <td>above / downhill / 5</td>
+          <td>Only when both window ends have elevation. Slope = Δele / horizontal run over the same window (straight chord, not along every kink). Directed climb: downhill uses −Δele/horiz, uphill uses +Δele/horiz. Above: directed &gt; pct/100; below: directed &lt; pct/100. Missing elevation → grade skipped, speed alone decides.</td>
+        </tr>
+        <tr>
+          <td><code>Window</code> m</td>
+          <td>30</td>
+          <td>Trailing length for speed and grade. Longer → smoother curve, later first sample. Must be &gt; 0; first sample needs chainage ≥ origin + window.</td>
+        </tr>
+      </tbody>
+    </table>
+    <h3>UI (Section / GPX)</h3>
+    <table>
+      <thead>
+        <tr><th>Control</th><th>Role</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Draw start / end line</td><td>Two map clicks each. Redraw replaces that gate and rebuilds the plot. Track must cross start then end further along.</td></tr>
+        <tr><td>Choose GPX</td><td>Replaces the loaded set (sorted by name). Every point needs time; namespace required.</td></tr>
+        <tr><td>Download Sections</td><td>Lists laps that have ≥1 marked run after clipping to gates; writes one GPX per pick.</td></tr>
+        <tr><td>Legend checkboxes</td><td>Show/hide rides; click name to frame that track on the map.</td></tr>
+      </tbody>
+    </table>
+    <h3>Internal constants (shipped)</h3>
+    <table>
+      <thead>
+        <tr><th>Symbol / call</th><th>Value</th><th>Meaning</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>meanPathB(..., count, passes)</code></td><td>200, 2</td><td>Resample seed to 200 vertices; two averaging passes.</td></tr>
+        <tr><td><code>pickSeedPath</code></td><td>closest to mean length</td><td>Not longest (often noisiest).</td></tr>
+        <tr><td><code>projectForward</code> <code>minS</code></td><td>per-path floor</td><td>No backward jumps along a path while building the mean or remapping samples.</td></tr>
+        <tr><td><code>densifySeries</code> Δ</td><td>min median Δx among series</td><td>Shared node step for hover/gap sampling.</td></tr>
+        <tr><td>Chain length</td><td>3D if both ends have ele, else horizontal</td><td><code>hypot(horiz, Δele)</code> in <code>chain</code>.</td></tr>
+        <tr><td>Grade run</td><td>horizontal only</td><td><code>climb = Δele / runHoriz</code>; needs <code>runHoriz &gt; 0</code>.</td></tr>
+        <tr><td>Mark run</td><td>≥ 2 points</td><td>Single qualifying sample is not drawn / not exported.</td></tr>
+        <tr><td>Map tiles</td><td>topo / hybrid</td><td>Tracestrack topo; Google hybrid. Max zoom 22, tile z capped 19.</td></tr>
+      </tbody>
+    </table>
+  </article>
+
+  <article id="methods">
+    <h2>Methods</h2>
+    <p>What the app actually runs: per-ride window scan, gate pairing, Method B middle path, densify + time behind.</p>
+  </article>
+
+  <details id="method-window" open>
+    <summary>Window speed &amp; grade (per ride)</summary>
     <h3>Idea</h3>
-    <p>Resample every path to the same count of points at fractions <code>u = 0 … 1</code> of <em>that path’s own</em> length. Average XY at each index.</p>
+    <p>At each chain vertex, look back <code>window</code> metres along the ride’s own 3D chain. Speed = that length / Δt (km/h). Grade = straight Δele over the horizontal span of the same window.</p>
     <h3>Steps</h3>
     <ol>
-      <li>Clip each ride to start→end.</li>
-      <li>Resample to M points at distance <code>u · L_i</code>.</li>
-      <li><code>mean[k] = average_i path_i[k]</code> in a local metre frame.</li>
+      <li><code>chain</code> — build segments; zero horizontal steps become <code>split</code> breaks (nulls in the series).</li>
+      <li>For each vertex with <code>dist1 − width ≥ segment origin</code>, <code>atDist</code> finds the window start.</li>
+      <li>Speed side filter; if both ends have elevation, grade side + direction filter.</li>
+      <li>Consecutive keeps form a run; flush on fail/split; keep only runs with length ≥ 2.</li>
     </ol>
-    <h3>Pros / cons</h3>
-    <ul>
-      <li>Simple; no projection loop.</li>
-      <li>Same <code>u</code> is not the same place if lengths differ (detours pull correspondence).</li>
-    </ul>
+    <pre>speed = (dist1 − startDist) / dt * 3.6
+directed = uphill ? (ele1 − ele0)/horiz : −(ele1 − ele0)/horiz
+keep = speedOk &amp;&amp; (!hasZ || (horiz &gt; 0 &amp;&amp; gradeOk))</pre>
+  </details>
+
+  <details id="method-gates" open>
+    <summary>Gates → laps</summary>
+    <h3>Idea</h3>
+    <p>User-drawn chords cut the track. A lap is the first start crossing paired with the next end crossing at greater chainage. Later pairs on the same file are further laps.</p>
+    <h3>Steps</h3>
+    <ol>
+      <li>Local metre projection of gate segment vs each axis segment → line–line hit parameter → chainage.</li>
+      <li>Merge start/end marks sorted by distance; on start set open; on end with open start push <code>{start,end}</code> and clear.</li>
+      <li>Tracks that never get a complete pair are labelled “not crossed” and stay out of the plot.</li>
+    </ol>
   </details>
 
   <details id="method-b" open>
-    <summary>Method B — project onto seed, average hits <span class="tag on">shipped</span></summary>
+    <summary>Method B — project onto seed, average hits</summary>
     <h3>Idea</h3>
-    <p>Pick a seed polyline. Resample it by arc length. At each seed vertex, find the closest point on every other path (search only forward along that path). Average those XY hits. Optionally repeat with the new polyline as seed.</p>
-    <h3>Seed choice here</h3>
-    <p>Not the longest (often the jankiest). Use the path whose length is closest to the <strong>average</strong> length of all section paths — a typical line through the corridor.</p>
+    <p>Pick a seed polyline. Resample by arc length. At each seed vertex, forward-project onto every other path and average the XY hits. Repeat with the new polyline as seed.</p>
+    <h3>Seed</h3>
+    <p>Path whose length is closest to the mean of all section lengths — a typical corridor line, not the longest (often the jankiest GPS).</p>
     <h3>Steps (as implemented)</h3>
     <ol>
-      <li>Build a polyline per lap from gate crossings (<code>sectionPath</code>), in a local XY frame.</li>
+      <li><code>sectionPath</code> per lap in a local frame at the start hit.</li>
       <li><code>pickSeedPath</code> → closest to mean length.</li>
-      <li>Rebuild every path into the seed’s frame; resample seed to 200 vertices.</li>
-      <li>For each vertex, <code>projectForward</code> onto each path with a per-path minimum chainage so mapping does not jump backwards.</li>
-      <li>Average the hit coordinates; rebuild cumulative s; run a second pass.</li>
-      <li>Project each speed sample’s lat/lon onto the mean path → plot x. Prepend x = 0 at start time <code>t0</code>.</li>
+      <li>Rebuild all paths into the seed frame; resample seed to 200 vertices.</li>
+      <li>For each vertex, <code>projectForward</code> onto each path with rising <code>minS</code>; average hits; rebuild cumulative s; second pass.</li>
+      <li><code>projectSpeedPts</code> — each speed sample’s lat/lon → mean-path s (forward-only). Prepend <code>{x:0, y:first.y, t:t0}</code> if the first hit is past the gate (hold first speed — do not extrapolate backwards). Optionally append end-gate projection holding last speed.</li>
+      <li><code>densifySeries</code> onto shared Δ.</li>
     </ol>
-    <h3>Pros / cons</h3>
-    <ul>
-      <li>Same x ≈ same place on the corridor; ends land near the mean path length.</li>
-      <li>One wild ride still pulls the mean (Method C / median would resist that).</li>
-      <li>Hairpins can still confuse closest-point if the corridor overlaps itself; forward-only limits the damage.</li>
-    </ul>
     <pre>seed = closest_to_mean_length(paths)
 ref  = resample(seed, 200)
 for pass in 1..2:
   for each vertex r on ref:
-    hits = [forward_project(path, r) for path in paths]
+    hits = [forward_project(path, r, minS_i) for path in paths]
     mean_vertex = average(hits)
   ref = polyline(mean_vertices)</pre>
-  </details>
-
-  <details id="method-c">
-    <summary>Method C — same as B, median of hits <span class="tag">not used</span></summary>
-    <h3>Idea</h3>
-    <p>Identical pipeline to B, but at each vertex take the <strong>median</strong> of hit X and Y (or geometric median) instead of the mean. Optionally drop hits farther than a residual threshold.</p>
-    <h3>When it helps</h3>
-    <p>Many tracks and occasional outliers. With N = 2, median ≈ midpoint and buys nothing. With N = 3, median is the middle hit — usable but jumpy. We keep B for simplicity until large packs are common.</p>
-  </details>
-
-  <details id="envelope">
-    <summary>Envelope → medial axis <span class="tag">not used</span></summary>
-    <h3>Idea</h3>
-    <p>Buffer every start→end path, union the buffers into a corridor polygon (or raster blob). Extract a centerline: medial axis, straight skeleton, or distance-transform ridge / morphological thinning. Prune spurs.</p>
-    <h3>Vs mean of paths</h3>
+    <h3>Limits</h3>
     <ul>
-      <li>Middle of the <em>occupied region</em>, not the centroid of the rides you happened to load.</li>
-      <li>Heavier; needs a buffer width and spur pruning.</li>
-      <li>Similar look to Method B on a clean parallel corridor.</li>
+      <li>Same x ≈ same place; ends land near mean-path length.</li>
+      <li>One wild ride still pulls the mean.</li>
+      <li>Self-overlapping corridors / hairpins: forward-only limits damage, does not eliminate it.</li>
     </ul>
   </details>
 
-  <article id="gaps">
-    <h2>Time behind</h2>
-    <p>For ride i at mean-path chainage x:</p>
+  <details id="densify" open>
+    <summary>Densify + time behind</summary>
+    <h3>Densify</h3>
+    <p>After projection, x spacing is irregular. Δ = minimum of each series’ median positive Δx. Resample every series onto <code>0, Δ, 2Δ, …</code> out to that series’ own end (linear interp of speed and time; force include exact end).</p>
+    <h3>Time behind</h3>
     <pre>elapsed_i(x) = t_i(x) − t_i(start gate)
 gap_i(x)     = elapsed_i(x) − min_j elapsed_j(x)</pre>
-    <p>Only rides with a densified sample within 2 m of the cursor x enter the min. That is “who reached this place on the middle path first,” not “who first rode N metres on their own GPS.”</p>
-    <p>Hover tip: name, speed km/h, gap (<code>+0.0 s</code> if leading).</p>
+    <p>Hover picks the series whose sample is vertically closest to the cursor, then reports that series’ gap vs the smallest elapsed among all series sampled at that x via <code>sampleAtX</code> (densified grid / linear interp). Leading tip shows <code>+0.0 s</code>.</p>
+    <p>This is “who reached this place on the middle path first,” not “who first rode N metres on their own GPS.”</p>
+  </details>
+
+  <article id="outcomes">
+    <h2>Outcomes</h2>
+    <table>
+      <thead>
+        <tr><th>Output</th><th>What you get</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Speed plot</td>
+          <td>One SVG panel: y = window speed (km/h), x = metres along middle path. All gated laps overlaid. Thick red/blue stroke where the per-ride mark flag is true after projection/densify. Axis label: “Distance along middle path”.</td>
+        </tr>
+        <tr>
+          <td>Time-behind tip</td>
+          <td>On hover: lap name, speed, <code>+gap</code> vs fastest elapsed at that x. Map cursor follows middle-path chainage.</td>
+        </tr>
+        <tr>
+          <td>Map</td>
+          <td>All on tracks, slow/fast polylines, start (green) / end (red) gates, mean path as plot axis reference. Click plot → zoom map around that distance; wheel/drag pan-zoom plot; dblclick resets.</td>
+        </tr>
+        <tr>
+          <td>Legend</td>
+          <td>Per-file colour, on/off, “not crossed” or “N laps”.</td>
+        </tr>
+        <tr>
+          <td>Download Sections (gpx)</td>
+          <td>For each lap with clipped marked runs (≥2 pts): GPX 1.1 with namespace, track points (lat/lon/ele/time) for those runs. Dialog lists qualifying laps only.</td>
+        </tr>
+        <tr>
+          <td>Empty / error states</td>
+          <td>Parse errors in header. Empty plot messages: no files; draw gates; no crossing; could not build middle path; window longer than track / no moving points.</td>
+        </tr>
+      </tbody>
+    </table>
   </article>
 
-  <article id="densify">
-    <h2>Densify (shared node step)</h2>
-    <p>After projection, each series still has irregular x spacing. <code>densifySeries</code> takes the minimum median step among series as Δ, then resamples every series onto <code>0, Δ, 2Δ, …</code> out to that series’ own end on the mean path (linear interp of speed and time; x = 0 forced). Ends already sit near the same mean-path length because of projection.</p>
+  <article id="problems">
+    <h2>Problems &amp; solutions</h2>
+
+    <div class="ps">
+      <h3>1. Own-path metres are not comparable</h3>
+      <p><strong>Problem.</strong> Each GPX has its own path length between gates. Wander or a wider line adds metres. Plotting “metres along that ride” puts the same berm at different x; gap-to-N-metres compares unequal geometry.</p>
+      <p><strong>Solution.</strong> Shared middle path (Method B). Project every speed sample onto that path. Densify for a common sampling grid. Gap uses elapsed from each start gate to that middle-path x.</p>
+    </div>
+
+    <div class="ps">
+      <h3>2. Longest seed is often the worst seed</h3>
+      <p><strong>Problem.</strong> Seeding Method B on the longest section path biases the corridor toward the noisiest GPS.</p>
+      <p><strong>Solution.</strong> <code>pickSeedPath</code> = length closest to the mean of all section lengths.</p>
+    </div>
+
+    <div class="ps">
+      <h3>3. Closest-point mapping jumps backwards</h3>
+      <p><strong>Problem.</strong> On hairpins or parallel out-and-back, naïve closest point can snap to an earlier part of the path and scramble chainage.</p>
+      <p><strong>Solution.</strong> <code>projectForward</code> with a rising <code>minS</code> floor per path (mean build and speed remap).</p>
+    </div>
+
+    <div class="ps">
+      <h3>4. Back-extrapolating speed before the first sample</h3>
+      <p><strong>Problem.</strong> First windowed speed sits ~window metres after the gate. Linear extrapolation toward x = 0 invents rising/falling (even negative) speeds.</p>
+      <p><strong>Solution.</strong> In <code>projectSpeedPts</code>, if the first hit is past 0, prepend x = 0 holding the first sample’s speed and the gate time <code>t0</code>.</p>
+    </div>
+
+    <div class="ps">
+      <h3>5. Grade noise from GPS elevation kinks</h3>
+      <p><strong>Problem.</strong> Point-to-point slope chatter marks random spikes.</p>
+      <p><strong>Solution.</strong> Grade is one straight chord over the same window length as speed (Δele / horizontal run). Small kinks inside the window do not count.</p>
+    </div>
+
+    <div class="ps">
+      <h3>6. Zero-length / stuck GPS points</h3>
+      <p><strong>Problem.</strong> Duplicate lat/lon break distance and speed.</p>
+      <p><strong>Solution.</strong> <code>chain</code> marks <code>horiz == 0</code> as <code>split</code>; series get nulls; map runs flush. Times must still strictly increase at parse.</p>
+    </div>
+
+    <div class="ps">
+      <h3>7. Single-point “sections”</h3>
+      <p><strong>Problem.</strong> One qualifying sample is not a stretch.</p>
+      <p><strong>Solution.</strong> Mark runs and exports require ≥ 2 consecutive kept points.</p>
+    </div>
+
+    <div class="ps">
+      <h3>8. Old densify-only “fix”</h3>
+      <p><strong>Problem.</strong> Previously x was <code>dist − section.start</code> on each ride. Forcing a common Δ and x = 0 still left different ends and unequal gap geometry.</p>
+      <p><strong>Solution.</strong> Replaced by Method B projection; densify remains only as the shared sampling step after projection. <code>fromStart</code> in the file is leftover from that era.</p>
+    </div>
   </article>
 
-  <article>
-    <h2>Own-path chainage (old behaviour)</h2>
-    <p>Previously x was <code>dist − section.start</code> on each ride. Densify alone could force a common Δ and x = 0, but ends still differed with path length, and gaps compared unequal geometry. Replaced by Method B projection.</p>
+  <article id="entry">
+    <h2>Code map</h2>
+    <table>
+      <thead>
+        <tr><th>Function</th><th>Role</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>parseGpx</code></td><td>Load + validate</td></tr>
+        <tr><td><code>chain</code> / <code>atDist</code></td><td>3D chainage + sample at distance</td></tr>
+        <tr><td><code>rideSeries</code></td><td>Window speed/grade + mark runs</td></tr>
+        <tr><td><code>limits</code></td><td>Read UI parameters</td></tr>
+        <tr><td><code>crossings</code> / <code>sectionsOf</code></td><td>Gate hits → laps</td></tr>
+        <tr><td><code>sectionPath</code></td><td>Lap polyline in local XY</td></tr>
+        <tr><td><code>pickSeedPath</code> / <code>meanPathB</code></td><td>Method B middle path</td></tr>
+        <tr><td><code>projectForward</code></td><td>Forward-only closest point</td></tr>
+        <tr><td><code>projectSpeedPts</code></td><td>Samples → mean-path x</td></tr>
+        <tr><td><code>densifySeries</code> / <code>sampleAtX</code></td><td>Shared grid + hover sampling</td></tr>
+        <tr><td><code>draw</code> / <code>drawPanel</code> / <code>createMap</code></td><td>Orchestration + SVG + map</td></tr>
+        <tr><td><code>buildGpx</code> / <code>fillDownload</code></td><td>Export marked sections</td></tr>
+      </tbody>
+    </table>
+    <p>Orchestration lives in <code>draw()</code>: compute series → sections → mean path → project → densify → legend/map/panel.</p>
   </article>
 </main>
 </body>
